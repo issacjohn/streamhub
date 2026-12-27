@@ -1119,6 +1119,10 @@ async fn install_update(state: State<'_, AppState>, app: AppHandle) -> Result<()
 
     let current = std::env::current_exe()
         .map_err(|e| format!("Could not locate StreamHub.exe: {e}"))?;
+    let target_dll = current
+        .parent()
+        .map(|dir| dir.join("WebView2Loader.dll"))
+        .ok_or_else(|| "Could not locate the WebView2Loader.dll folder.".to_string())?;
     let mut cmd = Command::new("powershell.exe");
     cmd.args([
         "-NoProfile",
@@ -1136,6 +1140,10 @@ async fn install_update(state: State<'_, AppState>, app: AppHandle) -> Result<()
     .arg(&prepared.new_exe)
     .arg("-TargetExe")
     .arg(&current)
+    .arg("-NewDll")
+    .arg(&prepared.new_dll)
+    .arg("-TargetDll")
+    .arg(&target_dll)
     .arg("-Log")
     .arg(&prepared.log);
     #[cfg(windows)]

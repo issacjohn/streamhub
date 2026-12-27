@@ -1459,7 +1459,7 @@
     const info = u?.available;
     if (!info) return;
     state.updatePrompted.add(info.version);
-    const canInstall = !!info.asset_url;
+    const canInstall = !!(info.asset_url && info.dll_url);
     const published = info.published_at ? new Date(info.published_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
     const entry = openModal({
       type: "update",

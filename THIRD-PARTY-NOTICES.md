@@ -5,6 +5,8 @@ StreamHub bundles the following open-source assets:
 - **Inter** — Copyright The Inter Project Authors. Licensed under the SIL Open Font License 1.1 (`ui/fonts/OFL-Inter.txt`).
 - **Instrument Serif** — Copyright The Instrument Serif Project Authors. Licensed under the SIL Open Font License 1.1 (`ui/fonts/OFL-InstrumentSerif.txt`).
 
+StreamHub's portable build ships **`WebView2Loader.dll`**, the native loader from Microsoft's WebView2 SDK, redistributed alongside the app under the Microsoft WebView2 SDK license to load the system WebView2 runtime.
+
 StreamHub uses the following services at runtime, under their own terms:
 
 - **TMDB API** — This product uses the TMDB API but is not endorsed or certified by TMDB. Discover is optional and only contacts TMDB after you add your own API key.

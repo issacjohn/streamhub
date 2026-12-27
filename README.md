@@ -56,13 +56,16 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 ## Install
 
-1. Download **`StreamHub_0.1.1_windows_x64.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest).
-2. Put it anywhere you like (for example `C:\Users\<you>\Apps\StreamHub.exe`) and run it. It's a portable single exe — no installer, no admin rights.
-3. First launch shows a short guide. Pick a service; its official sign-in page opens in a clean window. Sign in there as usual.
+1. Download **`StreamHub_0.1.1_windows_x64.zip`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) (or the direct asset: `releases/latest/download/StreamHub_0.1.1_windows_x64.zip`).
+2. Extract the zip into any folder you like, for example `C:\Users\<you>\Apps\StreamHub\`. It contains two files that must stay together:
+   - `StreamHub.exe` — the app
+   - `WebView2Loader.dll` — Microsoft's WebView2 loader, required on the GNU-toolchain build
+3. Run `StreamHub.exe`. It's portable — no installer, no admin rights.
+4. First launch shows a short guide. Pick a service; its official sign-in page opens in a clean window. Sign in there as usual.
 
-**Requirements:** Windows 10 or 11 (x64), Microsoft Edge (recommended) or Google Chrome / Brave installed, and internet access. The WebView2 runtime is required for the hub UI; it ships with Windows 11 and with current Edge installs.
+**Requirements:** Windows 10 or 11 (x64), Microsoft Edge (recommended) or Google Chrome / Brave installed, and internet access. The WebView2 *runtime* is required for the hub UI; it ships with Windows 11 and with current Edge installs.
 
-> **Updating:** keep StreamHub somewhere you can write to, such as your user folder. The in-app updater downloads the new exe, waits for StreamHub to exit, replaces the file and relaunches. If you move the exe later, just run it again.
+> **Updating:** keep the folder somewhere you can write to, such as your user folder, and keep `StreamHub.exe` and `WebView2Loader.dll` together. The in-app updater downloads the new exe and loader DLL, waits for StreamHub to exit, replaces both files and relaunches. If you move the folder later, just run `StreamHub.exe` again.
 
 ---
 
@@ -131,20 +134,22 @@ The key is stored only in `%APPDATA%\StreamHub\config.json` and sent only to `ap
 - **Parking:** opening another service removes its running entry and sends `WM_CLOSE` to the old player's top-level windows, waiting up to 2.8 s before force-terminating the process tree. The old profile's sign-in is untouched.
 - **Auto-return:** a monitor thread per player waits on the browser process. When you close the player window yourself, StreamHub un-minimizes and focuses the hub automatically.
 - **Memory accounting:** the "Live footprint" card sums private committed memory (`PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`) across each process tree, then subtracts player trees from the hub's tree (players are spawned as children of StreamHub). Working set can be lower when Windows trims minimized apps; private commit is the conservative number.
-- **UI memory tuning:** the hub WebView2 runs with `--disable-gpu --js-flags=--max-old-space-size=64` plus trimmed Edge UI features, which cut the hub's private memory roughly from ~220 MB to ~130–150 MB on the test machine.
-- **Updater:** checks `https://api.github.com/repos/issacjohn/streamhub/releases/latest`; compares semantic versions; downloads the Windows x64 exe asset; writes a small PowerShell swap/relaunch helper to `%LOCALAPPDATA%\StreamHub\updates\`; exits; the helper replaces the exe and relaunches.
+- **UI memory tuning:** the hub WebView2 runs with `--disable-gpu --js-flags=--max-old-space-size=64` plus trimmed Edge UI features. On the test machine that cut the hub's private memory from ~220–290 MB to **~130–150 MB on a fresh launch**. After opening and switching between several services in one session, WebView2's renderer caches can grow to **~210–230 MB** (the screenshots show the real measured values). The Rust process itself is only a few MB; almost all of the hub footprint is the system WebView2 runtime.
+- **Updater:** checks `https://api.github.com/repos/issacjohn/streamhub/releases/latest`; compares semantic versions; downloads the Windows x64 exe asset and the `WebView2Loader.dll` asset; writes a small PowerShell swap/relaunch helper to `%LOCALAPPDATA%\StreamHub\updates\`; exits; the helper waits for StreamHub to exit, replaces both files next to the running exe and relaunches it.
+- **Why two files:** on the GNU Rust toolchain, `webview2-com-sys` links `WebView2Loader.dll` dynamically (MSVC builds link it statically). The build script copies the DLL from Cargo's release output next to the exe and zips both for manual downloads. That keeps the GNU build reliable without a Visual Studio install; the exe itself is ~8.8 MB.
 
 ### Resource reality check
 
 Measured on the test PC (Windows 11, Edge 160):
 
-| State | StreamHub hub | Active player (official site in Edge) |
+| State | StreamHub hub (private) | Active player (official site in Edge) |
 |---|---|---|
-| Idle / open | ~130–150 MB private | — |
-| Netflix open on sign-in page | ~130–145 MB | ~350–380 MB private |
-| Prime Video home page | ~140–150 MB | ~800–950 MB private |
+| Just launched, nothing open | ~130–150 MB | — |
+| After switching between several services | ~210–230 MB | — |
+| Netflix open on its sign-in page | ~210 MB | ~300–380 MB |
+| Prime Video home page | ~140–150 MB | ~800–950 MB |
 
-The hub is lean for a Tauri/WebView2 app, and only one player is ever active. The player's footprint is the official site's own memory in Edge — StreamHub cannot shrink Netflix's or Prime Video's web app, and keeping several services loaded would only make it larger.
+The hub is the smaller half once a player is running. Its footprint is mostly the system WebView2 runtime, and it stays roughly flat while you watch. The player's footprint is the official site's own memory in Edge — StreamHub cannot shrink Netflix's or Prime Video's web app, and keeping several services loaded would only make it larger. That is why StreamHub parks the previous player and only ever keeps one active.
 
 ---
 
@@ -167,7 +172,7 @@ The hub is lean for a Tauri/WebView2 app, and only one player is ever active. Th
 - No Node build step: the UI is plain HTML/CSS/JS bundled by Tauri.
 
 ```powershell
-# Release build → dist\StreamHub.exe
+# Release build → dist\StreamHub.exe, dist\WebView2Loader.dll and dist\StreamHub_<version>_windows_x64.zip
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 # Run the debug build while developing
@@ -211,8 +216,8 @@ streamhub/
 ## Releasing & updates
 
 1. Bump `version` in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-2. Run `scripts/build.ps1`.
-3. Copy `dist/StreamHub.exe` to `StreamHub_<version>_windows_x64.exe` and attach it to a GitHub Release tagged `v<version>`, with release notes in the body.
+2. Run `scripts/build.ps1`. It produces `dist\StreamHub.exe`, `dist\WebView2Loader.dll` and `dist\StreamHub_<version>_windows_x64.zip`.
+3. Copy the exe to `StreamHub_<version>_windows_x64.exe` (and the built `WebView2Loader.dll` unchanged), and attach both plus `StreamHub_<version>_windows_x64.zip` to a GitHub Release tagged `v<version>`, with release notes in the body. The updater looks for the exe asset and the `WebView2Loader.dll` asset by name.
 4. Existing installs see the new version on their next daily check or via **Settings → Check for updates**. The release body is shown in the update dialog.
 
 The current app checks the latest release of `issacjohn/streamhub`; if no release exists yet, it reports that you're up to date.
@@ -227,7 +232,7 @@ The current app checks the latest release of `issacjohn/streamhub`; if no releas
 - **Discover needs your own TMDB key** and only covers the built-in services available in the selected region. Search URL patterns are public on-site searches; if a provider changes its URL scheme, the button falls back gracefully to the service home in a future update.
 - **Custom services** are plain website shortcuts; they don't get Discover rows or on-site search patterns.
 - **GNU linker warning:** building with the GNU toolchain on Windows emits a harmless `.rsrc merge failure: multiple non-default manifests` linker warning; the exe embeds its resources and runs. MSVC builds avoid it.
-- Auto-update replaces the portable exe in place, so StreamHub should live in a user-writable folder (not `Program Files`).
+- Auto-update replaces the portable exe and `WebView2Loader.dll` in place, so StreamHub should live in a user-writable folder (not `Program Files`) and both files must stay together.
 
 ---
 
