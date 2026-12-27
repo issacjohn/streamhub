@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>StreamHub</title>
+  <link rel="icon" href="icon-256.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
+  <div class="window-controls" aria-label="Window controls">
+    <button class="win-btn" id="winMin" type="button" aria-label="Minimize" title="Minimize">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5h10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+    </button>
+    <button class="win-btn" id="winMax" type="button" aria-label="Maximize or restore" title="Maximize">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+    </button>
+    <button class="win-btn win-close" id="winClose" type="button" aria-label="Close StreamHub" title="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+
+  <div class="app" id="app">
+    <aside class="sidebar" aria-label="Primary">
+      <button class="brand" type="button" data-nav="home" aria-label="StreamHub home">
+        <img class="brand-img" src="brand.svg" width="36" height="36" alt="">
+        <span class="brand-text">
+          <span class="brand-name">StreamHub</span>
+          <span class="brand-sub">Screening room</span>
+        </span>
+      </button>
+
+      <nav class="nav" aria-label="Sections">
+        <button class="nav-item is-active" type="button" data-nav="home" data-view="home">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-item" type="button" data-nav="continue" data-view="continue">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.4l5.6 3.6L10 15.6z" fill="currentColor" stroke="none"/></svg>
+          <span>Continue</span>
+          <span class="nav-badge hidden" id="continueBadge">0</span>
+        </button>
+        <button class="nav-item" type="button" data-nav="discover" data-view="discover">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1z"/></svg>
+          <span>Discover</span>
+        </button>
+        <button class="nav-item" type="button" data-nav="settings" data-view="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.1"/><circle cx="8.5" cy="17" r="2.1"/></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <section class="footprint" aria-label="Live memory use">
+        <div class="footprint-head">
+          <span>Live footprint</span>
+          <span class="fp-dot" id="fpDot" aria-hidden="true"></span>
+        </div>
+        <div class="fp-row"><span>StreamHub</span><span class="fp-val" id="fpHub">—</span></div>
+        <div class="fp-row"><span>Players</span><span class="fp-val" id="fpPlayers">—</span></div>
+        <div class="fp-total"><span>Total</span><span class="fp-val" id="fpTotal">—</span></div>
+      </section>
+
+      <div class="sidebar-foot">
+        <button class="support-link" type="button" id="supportBtn" title="Buy me a coffee">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z"/><path d="M16 10.5h1.4a2.25 2.25 0 0 1 0 4.5H16"/><path d="M8.5 3.5c0 1-.9 1.4-.9 2.4M12 3.5c0 1-.9 1.4-.9 2.4"/></svg>
+          <span>Buy me a coffee</span>
+        </button>
+        <button class="version-link" type="button" id="versionBtn" title="Updates">
+          <span id="versionText">v0.1.0</span>
+          <span class="update-dot hidden" id="updateDot" title="Update available"></span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <!-- HOME -->
+      <section class="view is-active" id="view-home" aria-labelledby="homeTitle">
+        <div class="content">
+          <header class="page-head home-head">
+            <div class="head-copy">
+              <p class="eyebrow" id="homeEyebrow">Your screening room</p>
+              <h1 id="homeTitle">What are we <em>watching?</em></h1>
+              <p class="lede" id="homeLede">Every subscription in one quiet place. Sign in once on each official site — we&rsquo;ll keep it ready.</p>
+            </div>
+            <div class="head-actions">
+              <label class="search-box" for="homeSearch">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+                <input id="homeSearch" type="search" placeholder="Search services" autocomplete="off" spellcheck="false" aria-label="Search services">
+                <kbd>Ctrl K</kbd>
+              </label>
+              <button class="btn btn-primary" type="button" id="addServiceBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Add service</span>
+              </button>
+            </div>
+          </header>
+
+          <div id="homeHero" class="hero-slot"></div>
+
+          <div class="section-head">
+            <div class="section-title">
+              <h2>Your services</h2>
+              <span class="section-count" id="serviceCount">0</span>
+            </div>
+            <div class="chips" id="homeFilters" role="group" aria-label="Filter services">
+              <button class="chip is-active" type="button" data-filter="all">All</button>
+              <button class="chip" type="button" data-filter="pinned">Pinned</button>
+            </div>
+          </div>
+          <div class="service-grid" id="serviceGrid"></div>
+
+          <section class="light-strip" aria-label="How StreamHub works">
+            <div class="light-item">
+              <span class="light-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-2.8 8-7 10-4.2-2-7-5.5-7-10V6z"/><path d="M9 12l2.2 2.2L15.2 10"/></svg></span>
+              <div><h3>Official sites only</h3><p>Each service opens in its own clean browser window. Your password goes only to them.</p></div>
+            </div>
+            <div class="light-item">
+              <span class="light-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg></span>
+              <div><h3>One player at a time</h3><p>Starting another stream parks the last one, so your PC stays light.</p></div>
+            </div>
+            <div class="light-item">
+              <span class="light-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6"/><path d="M4 4v4.5h4.5"/></svg></span>
+              <div><h3>Pick up where you left off</h3><p>Your progress stays with each service. StreamHub remembers where you were.</p></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- CONTINUE -->
+      <section class="view" id="view-continue" aria-labelledby="continueTitle" hidden>
+        <div class="content">
+          <header class="page-head">
+            <div class="head-copy">
+              <p class="eyebrow">One page, every screen</p>
+              <h1 id="continueTitle">Continue <em>watching</em></h1>
+              <p class="lede">Your place is saved by each service. Jump back into any of them from here.</p>
+            </div>
+          </header>
+          <div id="continueBody"></div>
+        </div>
+      </section>
+
+      <!-- DISCOVER -->
+      <section class="view" id="view-discover" aria-labelledby="discoverTitle" hidden>
+        <div class="content">
+          <header class="page-head discover-head">
+            <div class="head-copy">
+              <p class="eyebrow">Across your services</p>
+              <h1 id="discoverTitle">Find something <em>worth watching</em></h1>
+              <p class="lede">Popular films and series on the services you use — one shelf, no tab hopping.</p>
+            </div>
+            <div class="head-actions discover-actions">
+              <label class="select-wrap" for="regionSelect">
+                <span class="sr-only">Region</span>
+                <select id="regionSelect" aria-label="Recommendation region"></select>
+              </label>
+              <div class="chips" id="discoverFilters" role="group" aria-label="Filter by type">
+                <button class="chip is-active" type="button" data-dtype="all">All</button>
+                <button class="chip" type="button" data-dtype="movie">Movies</button>
+                <button class="chip" type="button" data-dtype="tv">TV</button>
+              </div>
+              <button class="icon-btn bordered" type="button" id="discoverRefresh" aria-label="Refresh recommendations" title="Refresh recommendations">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 5v6h-6"/></svg>
+              </button>
+            </div>
+          </header>
+          <div id="discoverBody"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view" id="view-settings" aria-labelledby="settingsTitle" hidden>
+        <div class="content">
+          <header class="page-head">
+            <div class="head-copy">
+              <p class="eyebrow">Make it yours</p>
+              <h1 id="settingsTitle">Settings</h1>
+              <p class="lede">A few choices keep StreamHub quiet, private and out of your way.</p>
+            </div>
+          </header>
+          <div id="settingsBody"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="popoverRoot"></div>
+  <div class="toast-region" id="toastRegion" role="status" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

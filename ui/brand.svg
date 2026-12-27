@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="StreamHub">
+  <rect width="64" height="64" rx="16" fill="#0E111A"/>
+  <rect x="9.5" y="9.5" width="20" height="20" rx="5.5" fill="#2B3345"/>
+  <rect x="34.5" y="9.5" width="20" height="20" rx="5.5" fill="#374158"/>
+  <rect x="9.5" y="34.5" width="45" height="20" rx="5.5" fill="#F2C14E"/>
+  <path d="M27 39.4c0-.9 1-1.4 1.7-1L38 43c.8.4.8 1.5 0 1.9l-9.3 4.6c-.7.4-1.7-.1-1.7-1V39.4Z" fill="#0C0E14"/>
+</svg>
