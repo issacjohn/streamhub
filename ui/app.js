@@ -85,7 +85,9 @@
     homeFilter: "all",
     search: "",
     launching: new Set(),
-    sigs: { config: "", running: "" },
+    sigs: { config: "", running: "", signed: "", thumbs: "" },
+    thumbs: new Map(),
+    thumbPending: new Set(),
     modals: [],
     popover: null,
     popoverTrigger: null,
@@ -162,9 +164,47 @@
     return [...BUILTINS, ...custom];
   }
   const findService = (id) => allServices().find((s) => s.id === id) || null;
-  const isSetupDone = (id) => (state.payload?.config.setup_done || []).includes(id);
+  const signedInIds = () => state.payload?.config.signed_in || [];
+  const hiddenIds = () => state.payload?.config.hidden || [];
+  const isHidden = (id) => hiddenIds().includes(id);
+  const isSignedIn = (id) => signedInIds().includes(id);
+  const activeConnectedIds = () => signedInIds().filter((id) => !hiddenIds().includes(id));
+  const lastTitleFor = (id) => state.payload?.config.last_titles?.[id] || "";
+  function thumbVersion(id) { return Number(state.payload?.thumbnails?.[id] || 0); }
+  function thumbSrc(id) {
+    const v = thumbVersion(id);
+    return v ? state.thumbs.get(`${id}:${v}`) || "" : "";
+  }
+  async function ensureThumb(id) {
+    const v = thumbVersion(id);
+    if (!v) return;
+    const key = `${id}:${v}`;
+    if (state.thumbs.has(key) || state.thumbPending.has(key)) return;
+    state.thumbPending.add(key);
+    try {
+      const url = await invoke("get_thumbnail", { id });
+      if (url) {
+        state.thumbs.set(key, url);
+        document.querySelectorAll(`[data-thumb-for="${id}"]`).forEach((el) => {
+          if (el.tagName === "IMG") el.src = url;
+          else el.style.backgroundImage = `url("${url}")`;
+        });
+      }
+    } catch (_) { /* thumbnail is optional */ }
+    finally { state.thumbPending.delete(key); }
+  }
   const lastUsed = (id) => Number(state.payload?.config.last_used?.[id] || 0);
   const runningFor = (id) => (state.payload?.running || []).find((r) => r.service_id === id) || null;
+  const activePlayerId = () => state.payload?.active_player || null;
+  const embeddedTabs = () => (state.payload?.running || [])
+    .filter((r) => r.browser_key === "embedded")
+    .sort((a, b) => a.started_at - b.started_at);
+  const embeddedRunning = () => {
+    const id = activePlayerId();
+    const r = id ? runningFor(id) : null;
+    return r && r.browser_key === "embedded" ? r : null;
+  };
+  const externalRunning = () => (state.payload?.running || []).filter((r) => r.browser_key !== "embedded");
   const gradientStyle = (svc) => `--g1:${svc.g[0]};--g2:${svc.g[1]};--g3:${svc.g[2]};--accent:${svc.accent}`;
 
   function wordmarkHTML(svc) {
@@ -206,14 +246,16 @@
   }
 
   function closePopover(restoreFocus = true) {
-    if (!state.popover) return;
-    const pop = state.popover;
-    const trigger = state.popoverTrigger;
-    state.popover = null;
-    state.popoverTrigger = null;
-    pop.remove();
-    if (restoreFocus && trigger && document.contains(trigger)) {
-      try { trigger.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+    if (state.popover) {
+      const pop = state.popover;
+      const trigger = state.popoverTrigger;
+      state.popover = null;
+      state.popoverTrigger = null;
+      pop.remove();
+      if (trigger && trigger.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus && trigger && document.contains(trigger)) {
+        try { trigger.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+      }
     }
   }
 
@@ -343,8 +385,11 @@
   // ---------------------------------------------------------------------------
   // Sidebar, live numbers, payload application
   // ---------------------------------------------------------------------------
-  function runningSignature(running) {
-    return JSON.stringify((running || []).map((r) => [r.service_id, r.pid, r.started_at]));
+  function runningSignature(p) {
+    return JSON.stringify({
+      r: (p.running || []).map((r) => [r.service_id, r.pid, r.started_at, r.last_active_at || 0]),
+      a: p.active_player || null,
+    });
   }
 
   function renderSidebar() {
@@ -362,6 +407,29 @@
       btn.classList.toggle("is-active", active);
       if (active) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
     });
+
+    // Connected services appear directly in the left sidebar, right below the
+    // main navigation, so a signed-in app is one click away.
+    const apps = allServices().filter((svc) => isSignedIn(svc.id) && !isHidden(svc.id));
+    const appsBox = $("sideApps");
+    const appsList = $("sideAppsList");
+    if (appsBox && appsList) {
+      appsBox.classList.toggle("hidden", apps.length === 0);
+      appsList.innerHTML = apps.map((svc) => {
+        const playing = !!runningFor(svc.id);
+        const tabActive = activePlayerId() === svc.id;
+        const tip = tabActive
+          ? `${svc.name} is playing — bring it forward`
+          : playing
+            ? `${svc.name} is open in a tab — pick it up instantly`
+            : `Open ${svc.name}`;
+        return `<button class="side-app ${playing ? "is-playing" : ""}" type="button" data-open-service="${esc(svc.id)}" style="${gradientStyle(svc)}" title="${esc(tip)}" aria-label="${esc(tip)}">
+          <span class="side-app-tile" aria-hidden="true"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
+          <span class="side-app-name">${esc(svc.name)}</span>
+          ${playing ? '<span class="side-app-live" aria-hidden="true"></span>' : ""}
+        </button>`;
+      }).join("");
+    }
   }
 
   function updateLiveNumbers() {
@@ -369,10 +437,14 @@
     if (!p) return;
     const hub = Number(p.hub_memory_mb) || 0;
     const players = p.running.reduce((sum, r) => sum + (Number(r.memory_mb) || 0), 0);
+    const total = hub + players;
     $("fpHub").textContent = formatMb(hub);
     $("fpPlayers").textContent = p.running.length ? formatMb(players) : "—";
-    $("fpTotal").textContent = formatMb(hub + players);
+    $("fpTotal").textContent = formatMb(total);
     $("fpDot").classList.toggle("is-live", p.running.length > 0);
+    const barMem = $("playerMem");
+    if (barMem) barMem.textContent = formatMb(total);
+    updatePlayerAuth();
     document.querySelectorAll("[data-player-mem]").forEach((el) => {
       const r = runningFor(el.dataset.playerMem);
       if (r) el.textContent = formatMb(r.memory_mb);
@@ -386,12 +458,25 @@
     const previous = state.payload;
     state.payload = p;
     const cfgSig = JSON.stringify(p.config);
-    const runSig = runningSignature(p.running);
+    const runSig = runningSignature(p);
+    const signedKey = [...(p.config.signed_in || [])].filter((id) => !(p.config.hidden || []).includes(id)).sort().join(",");
+    const thumbSig = JSON.stringify(p.thumbnails || {});
     const cfgChanged = !previous || cfgSig !== state.sigs.config;
     const runChanged = !previous || runSig !== state.sigs.running;
-    state.sigs = { config: cfgSig, running: runSig };
+    const thumbsChanged = !!previous && thumbSig !== state.sigs.thumbs;
+    const signedChanged = !!previous && signedKey !== state.sigs.signed;
+    state.sigs = { config: cfgSig, running: runSig, signed: signedKey, thumbs: thumbSig };
     renderSidebar();
     updateLiveNumbers();
+    syncPlayerMode();
+    if (signedChanged) {
+      resetDiscoverState(true);
+      if (state.view === "discover") {
+        enterDiscover();
+        maybeUpdateModal();
+        return;
+      }
+    }
     if (initial) {
       renderRegionSelect();
       renderView();
@@ -399,12 +484,262 @@
       maybeUpdateModal();
       return;
     }
-    if (cfgChanged || runChanged) {
+    if (cfgChanged || runChanged || thumbsChanged) {
       if (state.view === "home") renderHome();
       else if (state.view === "continue") renderContinue();
       else if (state.view === "settings") renderSettings();
     }
     maybeUpdateModal();
+  }
+
+  function updatePlayerAuth() {
+    const btn = $("playerAuth");
+    const emb = embeddedRunning();
+    if (!btn || !emb) return;
+    const signed = isSignedIn(emb.service_id);
+    btn.classList.toggle("is-on", signed);
+    btn.disabled = signed;
+    const label = $("playerAuthLabel");
+    if (label) label.textContent = signed ? "Connected" : "I'm signed in";
+    btn.title = signed
+      ? "Signed in — your session is saved on this PC."
+      : "Already signed in? Mark this service as connected so it appears in Continue, Discover and Settings.";
+  }
+
+  async function markSignedInFromBar() {
+    const emb = embeddedRunning();
+    if (!emb) return;
+    const btn = $("playerAuth");
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke("mark_signed_in", { id: emb.service_id });
+      applyPayload(next);
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      toast(esc(String(err)), "error", 5000);
+    }
+  }
+
+  let layoutRaf = 0;
+  function layoutPlayer() {
+    if (!embeddedRunning()) return;
+    cancelAnimationFrame(layoutRaf);
+    layoutRaf = requestAnimationFrame(() => {
+      if (!embeddedRunning()) return;
+      invoke("layout_player", { width: window.innerWidth, height: window.innerHeight }).catch(() => {});
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Player tabs (instant switching)
+  // ---------------------------------------------------------------------------
+  function renderPlayerTabs() {
+    const scroll = $("playerTabsScroll");
+    if (!scroll || !state.payload) return;
+    const activeId = activePlayerId();
+    const tabs = embeddedTabs();
+    const openIds = new Set(tabs.map((t) => t.service_id));
+    let html = tabs.map((tab) => {
+      const id = tab.service_id;
+      const svc = findService(id);
+      if (!svc) return "";
+      const active = id === activeId;
+      const title = lastTitleFor(id);
+      const sub = title ? svc.name : active ? "Playing" : "Open tab";
+      const grad = gradientStyle(svc);
+      const tip = `${title ? `${title} — ` : ""}${svc.name}${active ? " (playing)" : " — switch instantly"}`;
+      return `<div class="player-tab ${active ? "is-active" : ""}" role="presentation" style="${grad}">
+        <button class="player-tab-main" type="button" role="tab" aria-selected="${active}" data-switch-player="${esc(id)}" title="${esc(tip)}">
+          <span class="ptab-tile" aria-hidden="true"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
+          <span class="ptab-text">
+            <span class="ptab-title">${esc(title || svc.name)}</span>
+            <span class="ptab-sub">${active ? '<span class="ptab-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : ""}${esc(sub)}</span>
+          </span>
+        </button>
+        <button class="player-tab-x" type="button" data-close-tab="${esc(id)}" aria-label="Close ${esc(svc.name)} tab" title="Close tab">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
+      </div>`;
+    }).join("");
+    // A tab that is still starting up (first open of a service) gets a
+    // placeholder chip so the action feels immediate.
+    state.launching.forEach((id) => {
+      if (openIds.has(id)) return;
+      const svc = findService(id);
+      if (!svc) return;
+      html += `<div class="player-tab is-loading" role="presentation" style="${gradientStyle(svc)}">
+        <span class="player-tab-main is-static">
+          <span class="ptab-tile" aria-hidden="true"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
+          <span class="ptab-text">
+            <span class="ptab-title">${esc(svc.name)}</span>
+            <span class="ptab-sub"><span class="ptab-eq" aria-hidden="true"><i></i><i></i><i></i></span>Opening…</span>
+          </span>
+        </span>
+      </div>`;
+    });
+    scroll.innerHTML = html;
+    const activeEl = scroll.querySelector(".player-tab.is-active");
+    if (activeEl) {
+      try { activeEl.scrollIntoView({ inline: "nearest", block: "nearest" }); } catch (_) { /* ignore */ }
+    }
+  }
+
+  function syncPlayerMode() {
+    const activeId = activePlayerId();
+    const active = !!activeId;
+    const was = document.body.classList.contains("player-mode");
+    document.body.classList.toggle("player-mode", active);
+    const svc = activeId ? findService(activeId) : null;
+    if (svc) {
+      const tile = $("playerTile");
+      if (tile) {
+        tile.style.cssText = gradientStyle(svc);
+        $("playerMonogram").textContent = svc.monogram || initialsOf(svc.name);
+        $("playerName").textContent = svc.name;
+      }
+    }
+    renderPlayerTabs();
+    updatePlayerAuth();
+    const picker = $("playerPicker");
+    if (picker && !picker.hidden) {
+      if (!active) closeStripPicker(false);
+      else renderStripPicker($("playerPickerSearch")?.value || "");
+    }
+    if (active && (!was || syncPlayerMode.last !== activeId)) {
+      layoutPlayer();
+      requestAnimationFrame(() => layoutPlayer());
+      setTimeout(layoutPlayer, 180);
+    }
+    syncPlayerMode.last = activeId;
+  }
+
+  // Service switcher that lives inside the tab strip itself. Keeping it in the
+  // 44px chrome row means it is never hidden behind the native player webview,
+  // and it opens/closes without touching the page that is playing.
+  function renderStripPicker(query = "") {
+    const list = $("playerPickerList");
+    if (!list || !state.payload) return;
+    const q = query.trim().toLowerCase();
+    const openIds = new Set(embeddedTabs().map((t) => t.service_id));
+    const items = allServices()
+      .filter((svc) => !isHidden(svc.id) || openIds.has(svc.id))
+      .filter((svc) => !q || svc.name.toLowerCase().includes(q) || (svc.tagline || "").toLowerCase().includes(q))
+      .sort((a, b) => {
+        const ao = openIds.has(a.id) ? 0 : 1;
+        const bo = openIds.has(b.id) ? 0 : 1;
+        const as = isSignedIn(a.id) ? 0 : 1;
+        const bs = isSignedIn(b.id) ? 0 : 1;
+        return (ao - bo) || (as - bs) || a.name.localeCompare(b.name);
+      });
+    if (!items.length) {
+      list.innerHTML = `<span class="pp-empty">No services match &ldquo;${esc(query.trim())}&rdquo;. Press Esc to go back.</span>`;
+      return;
+    }
+    list.innerHTML = items.map((svc) => {
+      const open = openIds.has(svc.id);
+      const ready = isSignedIn(svc.id);
+      const status = open ? "Open tab — switch instantly" : ready ? "Connected — open in a new tab" : "Not signed in — sign in on its official site";
+      return `<button class="pp-chip ${open ? "is-open" : ""} ${ready ? "is-ready" : ""}" type="button" role="option" aria-selected="false" data-pp-pick="${esc(svc.id)}" style="${gradientStyle(svc)}" title="${esc(status)}">
+        <span class="pp-tile" aria-hidden="true"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
+        <span class="pp-name">${esc(svc.name)}</span>
+        ${open ? '<span class="pp-dot is-open" aria-hidden="true"></span>' : ready ? '<span class="pp-dot is-ready" aria-hidden="true"></span>' : ""}
+      </button>`;
+    }).join("");
+  }
+
+  function openStripPicker() {
+    const wrap = $("playerTabs");
+    const picker = $("playerPicker");
+    const input = $("playerPickerSearch");
+    if (!wrap || !picker || !input) return;
+    picker.hidden = false;
+    wrap.classList.add("is-picking");
+    $("playerTabAdd")?.setAttribute("aria-expanded", "true");
+    input.value = "";
+    renderStripPicker("");
+    requestAnimationFrame(() => {
+      input.focus({ preventScroll: true });
+      const activeChip = picker.querySelector(".pp-chip.is-open");
+      const firstChip = activeChip || picker.querySelector(".pp-chip");
+      if (firstChip) firstChip.scrollIntoView({ inline: "center", block: "nearest" });
+    });
+  }
+
+  function closeStripPicker(restoreFocus = false) {
+    const wrap = $("playerTabs");
+    const picker = $("playerPicker");
+    if (!wrap || !picker || picker.hidden) return;
+    picker.hidden = true;
+    wrap.classList.remove("is-picking");
+    $("playerTabAdd")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) $("playerTabAdd")?.focus({ preventScroll: true });
+  }
+
+  // Optimistically highlights the target tab, then moves the webview. The
+  // native side swaps both tabs in one step, so switching is instant.
+  async function switchPlayer(id) {
+    if (!state.payload || !id || id === activePlayerId()) return;
+    const tab = embeddedTabs().find((t) => t.service_id === id);
+    if (!tab) return;
+    state.payload.active_player = id;
+    syncPlayerMode();
+    try {
+      const next = await invoke("switch_player", { id });
+      applyPayload(next);
+    } catch (err) {
+      toast(`<strong>Couldn&rsquo;t switch tabs.</strong> ${esc(String(err))}`, "error", 5000);
+      pollSoon(150);
+    }
+  }
+
+  async function parkPlayers() {
+    const active = embeddedRunning();
+    if (!active) return;
+    // Leave player mode immediately; tabs stay loaded and paused off-screen.
+    state.payload.active_player = null;
+    syncPlayerMode();
+    applyPayload(state.payload);
+    try {
+      const next = await invoke("park_players");
+      applyPayload(next);
+    } catch (err) {
+      toast(`<strong>Couldn&rsquo;t park the player.</strong> ${esc(String(err))}`, "error", 5000);
+      pollSoon(150);
+    }
+  }
+
+  async function closePlayerTab(id) {
+    try {
+      const next = await invoke("close_player_tab", { id });
+      applyPayload(next);
+    } catch (err) {
+      toast(`<strong>Couldn&rsquo;t close that tab.</strong> ${esc(String(err))}`, "error", 5000);
+      pollSoon(150);
+    }
+  }
+
+  async function closeAllPlayerTabs() {
+    try {
+      const next = await invoke("close_player_tabs");
+      applyPayload(next);
+    } catch (err) {
+      toast(`<strong>Couldn&rsquo;t close the tabs.</strong> ${esc(String(err))}`, "error", 5000);
+      pollSoon(150);
+    }
+  }
+
+  async function popOutPlayer() {
+    const emb = embeddedRunning();
+    if (!emb) return;
+    const btn = $("playerPopout");
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke("pop_out_player", { id: emb.service_id });
+      applyPayload(next);
+    } catch (err) {
+      toast(esc(String(err)), "error", 6000);
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function pollOnce() {
@@ -475,29 +810,64 @@
     const el = $("homeHero");
     if (!el) return;
     const p = state.payload;
-    const running = [...p.running].sort((a, b) => a.started_at - b.started_at);
-    if (running.length) {
-      const r = running[running.length - 1];
+
+    // Player tabs stay loaded while the hub is shown. Give them a dedicated
+    // "still open" card so picking one up is one click (and instant).
+    const parked = embeddedTabs()
+      .filter((t) => t.service_id !== activePlayerId())
+      .sort((a, b) => Number(b.last_active_at || b.started_at) - Number(a.last_active_at || a.started_at));
+    if (parked.length) {
+      const primary = parked[0];
+      const primarySvc = findService(primary.service_id);
+      if (primarySvc) {
+        const primaryTitle = lastTitleFor(primary.service_id);
+        const chips = parked.map((t) => {
+          const svc = findService(t.service_id);
+          if (!svc) return "";
+          return `<button class="parked-chip" type="button" data-open-service="${esc(svc.id)}" style="${gradientStyle(svc)}" title="Switch to ${esc(svc.name)} instantly">
+            <span class="parked-chip-tile" aria-hidden="true"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
+            <span class="parked-chip-name">${esc(svc.name)}</span>
+          </button>`;
+        }).join("");
+        el.innerHTML = `<section class="hero hero-branded hero-parked" style="${gradientStyle(primarySvc)}" aria-label="Still open">
+          ${heroWatermark(primarySvc)}
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Still open &middot; instant switch</p>
+            <h2>${parked.length === 1 ? (primaryTitle ? esc(primaryTitle) : `${esc(primarySvc.name)} is ready`) : `${parked.length} players paused and ready`}</h2>
+            <p>${parked.length === 1
+              ? `${esc(primarySvc.name)} is still loaded in a tab, paused where you left it. Pick it up in a blink.`
+              : `Your tabs stay loaded and paused in the background. Pick any one up and it resumes exactly where you left it.`}</p>
+            <div class="parked-row" aria-label="Open tabs">${chips}</div>
+          </div>
+          <div class="hero-actions">
+            <button class="btn btn-primary" type="button" data-open-service="${esc(primarySvc.id)}">${icon("play")} Back to ${esc(primarySvc.name)}</button>
+            <button class="btn btn-ghost" type="button" data-close-tabs>Close all tabs</button>
+          </div>
+        </section>`;
+        return;
+      }
+    }
+
+    const external = externalRunning();
+    if (external.length) {
+      const r = external[external.length - 1];
       const svc = findService(r.service_id);
       if (svc) {
-        const extra = running.length - 1;
+        const extra = external.length - 1;
         el.innerHTML = `<section class="hero hero-branded" style="${gradientStyle(svc)}" aria-label="Now playing">
           ${heroWatermark(svc)}
           <div class="hero-copy">
             <p class="eyebrow"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Now playing</p>
             <h2>${esc(svc.name)} is on</h2>
-            <p>${extra > 0 ? `${extra} more player${extra > 1 ? "s" : ""} open too — showing the most recent.` : `${esc(svc.name)} is open in its own window. StreamHub steps back until you close it.`}</p>
+            <p>${extra > 0 ? `${extra} more pop-out player${extra > 1 ? "s" : ""} open too — showing the most recent.` : `${esc(svc.name)} is open in a separate window. StreamHub steps back until you close it.`}</p>
             <div class="hero-meta">
               <span data-hero-timer="${r.started_at}">${formatElapsed(r.started_at)}</span>
               <span class="dot-sep"></span>
               <span>Player <span data-player-mem="${esc(svc.id)}">${formatMb(r.memory_mb)}</span></span>
-              <span class="dot-sep"></span>
-              <span>${running.length} player${running.length > 1 ? "s" : ""} running</span>
             </div>
           </div>
           <div class="hero-actions">
             <button class="btn btn-primary" type="button" data-open-service="${esc(svc.id)}">${icon("play")} Back to ${esc(svc.name)}</button>
-            <button class="btn btn-ghost" type="button" data-park="${esc(svc.id)}">Park player</button>
           </div>
         </section>`;
         return;
@@ -506,25 +876,32 @@
 
     const last = p.config.last_played;
     const lastSvc = last ? findService(last.service_id) : null;
-    if (lastSvc && !state.launching.has(lastSvc.id)) {
-      el.innerHTML = `<section class="hero hero-branded" style="${gradientStyle(lastSvc)}" aria-label="Pick up where you left off">
-        ${heroWatermark(lastSvc)}
+    if (lastSvc && isSignedIn(lastSvc.id) && !isHidden(lastSvc.id) && !state.launching.has(lastSvc.id)) {
+      const lastTitle = lastTitleFor(lastSvc.id);
+      const lastThumb = thumbSrc(lastSvc.id);
+      const lastHasThumb = thumbVersion(lastSvc.id) > 0;
+      el.innerHTML = `<section class="hero hero-branded ${lastHasThumb ? "has-thumb" : ""}" style="${gradientStyle(lastSvc)}" aria-label="Pick up where you left off">
+        ${lastHasThumb ? `<img class="hero-thumb" data-thumb-for="${esc(lastSvc.id)}" ${lastThumb ? `src="${lastThumb}"` : ""} alt="" aria-hidden="true">` : heroWatermark(lastSvc)}
         <div class="hero-copy">
           <p class="eyebrow">Pick up where you left off</p>
-          <h2>Continue on ${esc(lastSvc.name)}</h2>
-          <p>${lastSvc.custom
-            ? `Last opened ${formatRelative(last.at)}. Jump back in and pick up where you left off.`
-            : `Last opened ${formatRelative(last.at)}. ${esc(lastSvc.name)} keeps your exact episode and timestamp — open it here and carry on.`}</p>
+          <h2>${lastTitle ? esc(lastTitle) : `Continue on ${esc(lastSvc.name)}`}</h2>
+          <p>${lastTitle
+            ? `${esc(lastSvc.name)} &middot; last opened ${formatRelative(last.at)}. Resume reopens this page${lastSvc.custom ? "." : ` and ${esc(lastSvc.name)} continues from your saved spot.`}`
+            : lastSvc.custom
+              ? `Last opened ${formatRelative(last.at)}. Resume reopens the page you were last on.`
+              : `Last opened ${formatRelative(last.at)}. Resume reopens the page you were on, and ${esc(lastSvc.name)} keeps your exact episode and timestamp.`}</p>
         </div>
         <div class="hero-actions">
           <button class="btn btn-primary" type="button" data-open-service="${esc(lastSvc.id)}">${icon("play")} Resume on ${esc(lastSvc.name)}</button>
           <button class="btn btn-ghost" type="button" data-nav="continue">All ready services</button>
         </div>
       </section>`;
+      if (lastHasThumb) ensureThumb(lastSvc.id);
       return;
     }
 
-    const start = findService("netflix") || allServices()[0];
+    const visibleAll = allServices().filter((s) => !isHidden(s.id));
+    const start = visibleAll.find((s) => s.id === "netflix") || visibleAll[0] || null;
     el.innerHTML = `<section class="hero hero-welcome" aria-label="Welcome">
       <div class="hero-copy">
         <p class="eyebrow">Start here</p>
@@ -532,7 +909,9 @@
         <p>Pick a service below. First time? You&rsquo;ll sign in on its official site — StreamHub takes care of the rest.</p>
       </div>
       <div class="hero-actions">
-        <button class="btn btn-primary" type="button" data-open-service="${esc(start.id)}">${icon("play")} Start with ${esc(start.name)}</button>
+        ${start
+          ? `<button class="btn btn-primary" type="button" data-open-service="${esc(start.id)}">${icon("play")} Start with ${esc(start.name)}</button>`
+          : `<button class="btn btn-primary" type="button" data-open-manage>${icon("plus")} Add subscriptions</button>`}
         <button class="btn btn-ghost" type="button" data-scroll-how>How it works</button>
       </div>
     </section>`;
@@ -549,17 +928,27 @@
   function serviceCardHTML(svc, index) {
     const cfg = state.payload.config;
     const run = runningFor(svc.id);
-    const ready = isSetupDone(svc.id);
+    const ready = isSignedIn(svc.id);
     const pinned = cfg.pinned.includes(svc.id);
     const launching = state.launching.has(svc.id);
-    const pillLabel = run ? "Resume" : launching ? "Opening…" : ready ? "Open" : "Sign in";
-    const aria = run ? `Bring ${svc.name} to the front` : ready ? `Open ${svc.name}` : `Sign in to ${svc.name}`;
+    const hasLastPage = ready && !!cfg.last_urls?.[svc.id];
+    const tabOpen = !!run && run.browser_key === "embedded";
+    const isActiveTab = tabOpen && activePlayerId() === svc.id;
+    const pillLabel = run
+      ? (tabOpen ? (isActiveTab ? "Playing" : "Switch") : "Resume")
+      : launching ? "Opening…" : ready ? (hasLastPage ? "Resume" : "Open") : "Sign in";
+    const aria = run
+      ? (tabOpen ? `Switch to ${svc.name}` : `Bring ${svc.name} to the front`)
+      : ready ? `${hasLastPage ? "Resume" : "Open"} ${svc.name}` : `Sign in to ${svc.name}`;
+    const chip = run
+      ? `<span class="run-chip"><span class="pulse"></span>${tabOpen ? (isActiveTab ? "Playing" : "Open tab") : "Playing"}</span>`
+      : ready ? '<span class="ready-chip">Ready</span>' : "";
     return `<article class="svc-card ${run ? "is-running" : ""} ${launching ? "is-launching" : ""}" style="${gradientStyle(svc)};--i:${index}" data-id="${esc(svc.id)}">
       <button class="svc-main" type="button" data-open-service="${esc(svc.id)}" aria-label="${esc(aria)}" ${launching ? "disabled" : ""}>
         <div class="svc-art" data-art="${svc.custom ? "custom" : esc(svc.id)}">
           <span class="art-deco"></span>
           <div class="wordmark-wrap">${wordmarkHTML(svc)}</div>
-          ${run ? '<span class="run-chip"><span class="pulse"></span>Playing</span>' : ready ? '<span class="ready-chip">Ready</span>' : ""}
+          ${chip}
         </div>
         <div class="svc-foot">
           <div class="svc-text">
@@ -582,7 +971,15 @@
     const cfg = state.payload.config;
     const pinned = new Set(cfg.pinned);
     const query = state.search.trim().toLowerCase();
-    let list = allServices().filter((svc) => {
+    const visibleAll = allServices().filter((svc) => !isHidden(svc.id));
+    const subscribed = visibleAll.filter((svc) => isSignedIn(svc.id));
+    const hasSubs = subscribed.length > 0;
+    // Home defaults to only signed-in subscriptions. Before anything is
+    // connected the full catalogue is shown so a service can be signed into;
+    // searching also looks through every service.
+    const pool = !query && hasSubs ? subscribed : visibleAll;
+
+    let list = pool.filter((svc) => {
       if (state.homeFilter === "pinned" && !pinned.has(svc.id)) return false;
       if (query) {
         const haystack = `${svc.name} ${svc.tagline || ""} ${svc.id}`.toLowerCase();
@@ -592,19 +989,37 @@
     });
     list = list
       .map((svc, index) => ({ svc, index }))
-      .sort((a, b) => (Number(pinned.has(b.svc.id)) - Number(pinned.has(a.svc.id))) || (a.index - b.index))
+      .sort((a, b) => (Number(pinned.has(b.svc.id)) - Number(pinned.has(a.svc.id)))
+        || (Number(!!runningFor(b.svc.id)) - Number(!!runningFor(a.svc.id)))
+        || (a.index - b.index))
       .map((x) => x.svc);
 
+    const title = $("servicesTitle");
+    if (title) {
+      title.textContent = query
+        ? "Search results"
+        : hasSubs
+          ? (state.homeFilter === "pinned" ? "Pinned subscriptions" : "Your subscriptions")
+          : (state.homeFilter === "pinned" ? "Pinned services" : "All services");
+    }
+    const lede = $("homeLede");
+    if (lede) {
+      lede.textContent = hasSubs
+        ? "Only the services you're signed in to, ready to open. Add or remove subscriptions anytime with Manage."
+        : "Pick a service below to sign in. Once you're signed in it joins your Home, Continue, Discover and sidebar.";
+    }
     $("serviceCount").textContent = String(list.length);
     grid.classList.toggle("no-enter", state.gridDrawn);
     state.gridDrawn = true;
 
     if (!list.length) {
       let empty;
-      if (query) {
+      if (!visibleAll.length) {
+        empty = `<div class="empty-icon">${icon("plus")}</div><h3>No subscriptions on your Home</h3><p>Add the streaming services you use. Removing a card never cancels your subscription or deletes your sign-in.</p><button class="btn btn-primary btn-sm" type="button" data-open-manage>${icon("plus")} Add subscriptions</button>`;
+      } else if (query) {
         empty = `<div class="empty-icon">${icon("search")}</div><h3>No matches for &ldquo;${esc(state.search.trim())}&rdquo;</h3><p>Try a service name, or clear the search to see everything.</p><button class="btn btn-ghost btn-sm" type="button" data-clear-search>Clear search</button>`;
       } else {
-        empty = `<div class="empty-icon">${icon("star")}</div><h3>Nothing pinned yet</h3><p>Use the star on a service card to keep your favourites at the top of the grid.</p><button class="btn btn-ghost btn-sm" type="button" data-filter-all>Show all services</button>`;
+        empty = `<div class="empty-icon">${icon("star")}</div><h3>Nothing pinned yet</h3><p>Use the star on a service card to keep your favourites at the top of the grid.</p><button class="btn btn-ghost btn-sm" type="button" data-filter-all>${hasSubs ? "Show all subscriptions" : "Show all services"}</button>`;
       }
       grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${empty}</div>`;
       return;
@@ -618,22 +1033,36 @@
   function readyServices() {
     const cfg = state.payload?.config;
     if (!cfg) return [];
-    const ids = new Set([...(cfg.setup_done || []), ...Object.keys(cfg.last_used || {})]);
+    const ids = new Set(activeConnectedIds());
     return allServices()
-      .filter((svc) => ids.has(svc.id))
-      .map((svc) => ({ svc, last: lastUsed(svc.id), running: !!runningFor(svc.id) }))
-      .sort((a, b) => (Number(b.running) - Number(a.running)) || (b.last - a.last));
+      .filter((svc) => ids.has(svc.id) && !isHidden(svc.id))
+      .map((svc) => ({ svc, last: lastUsed(svc.id), run: runningFor(svc.id) }))
+      .sort((a, b) => (Number(!!b.run) - Number(!!a.run)) || (b.last - a.last));
+  }
+
+  function runningWhereLabel(run) {
+    if (run.browser_key !== "embedded") return "Playing in a separate window";
+    return activePlayerId() === run.service_id ? "Playing inside StreamHub" : "Open in a tab · instant switch";
   }
 
   function resumeRowHTML(item, index) {
-    const { svc, last, running } = item;
-    return `<button class="resume-card ${running ? "is-running" : ""}" type="button" data-open-service="${esc(svc.id)}" style="${gradientStyle(svc)};--i:${index}">
-      <span class="resume-tile"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
-      <span class="resume-info">
-        <span class="resume-name">${esc(svc.name)}</span>
-        <span class="resume-sub">${running ? "Playing in its own window" : `Last opened ${formatRelative(last)}`}</span>
+    const { svc, last, run } = item;
+    const title = lastTitleFor(svc.id);
+    const hasThumb = thumbVersion(svc.id) > 0;
+    const src = thumbSrc(svc.id);
+    const sub = run ? runningWhereLabel(run) : `Last opened ${formatRelative(last)}`;
+    return `<button class="resume-card ${run ? "is-running" : ""} ${hasThumb ? "has-thumb" : ""}" type="button" data-open-service="${esc(svc.id)}" style="${gradientStyle(svc)};--i:${index}" aria-label="Resume ${esc(title || svc.name)} on ${esc(svc.name)}">
+      <span class="resume-art">
+        <span class="resume-art-fallback" aria-hidden="true">${wordmarkHTML(svc)}</span>
+        ${hasThumb ? `<img class="resume-thumb" data-thumb-for="${esc(svc.id)}" ${src ? `src="${src}"` : ""} alt="" aria-hidden="true">` : ""}
+        <span class="resume-art-shade" aria-hidden="true"></span>
+        <span class="resume-play" aria-hidden="true">${icon("play")}</span>
       </span>
-      <span class="resume-pill">${running ? "Resume" : "Open"} ${icon("arrowRight")}</span>
+      <span class="resume-body">
+        <span class="resume-title">${esc(title || svc.name)}</span>
+        <span class="resume-sub">${title ? `${esc(svc.name)} &middot; ` : ""}${esc(sub)}</span>
+        <span class="resume-cta">${run ? "Back to player" : "Resume"} ${icon("arrowRight")}</span>
+      </span>
     </button>`;
   }
 
@@ -644,44 +1073,55 @@
     if (!ready.length) {
       el.innerHTML = `<div class="empty-state">
         <div class="empty-icon">${icon("playCircle")}</div>
-        <h3>Nothing started yet</h3>
-        <p>Open any service once and it will appear here, ready to resume whenever you come back.</p>
+        <h3>Nothing connected yet</h3>
+        <p>Sign in to a service once inside StreamHub. Every connected service appears here with the last page you were on, ready to resume.</p>
         <button class="btn btn-primary" type="button" data-nav="home">${icon("play")} Browse services</button>
       </div>
-      <div class="note-box">${icon("info")}<div><strong>How this page works:</strong> each streaming service keeps your exact episode, timestamp and watch history inside your own account. StreamHub never reads that private data — it keeps one <em>Resume</em> card per service so you can jump straight back to that service&rsquo;s Continue Watching.</div></div>`;
+      <div class="note-box">${icon("info")}<div><strong>How this page works:</strong> each streaming service keeps your exact episode, timestamp and watch history inside your own account. StreamHub saves the last page and video name for each connected service and reopens it in Resume, so the service continues from its own Continue Watching.</div></div>`;
       return;
     }
     const first = ready[0];
     const rest = ready.slice(1);
     const svc = first.svc;
-    const run = runningFor(svc.id);
-    const heading = run ? `Pick up on ${esc(svc.name)}` : `Continue on ${esc(svc.name)}`;
+    const run = first.run;
+    const title = lastTitleFor(svc.id);
+    const hasThumb = thumbVersion(svc.id) > 0;
+    const heroSrc = thumbSrc(svc.id);
+    const heading = title ? esc(title) : run ? `Pick up on ${esc(svc.name)}` : `Continue on ${esc(svc.name)}`;
+    const embeddedTab = !!run && run.browser_key === "embedded";
     const desc = run
-      ? `${esc(svc.name)} is still open in its own window. Jump back in — or park it and come back later.`
-      : svc.custom
-        ? `Last opened ${formatRelative(first.last)}. Jump back in to ${esc(svc.name)} and pick up where you left off.`
-        : `Last opened ${formatRelative(first.last)}. ${esc(svc.name)} will take you straight to its Continue Watching.`;
+      ? embeddedTab
+        ? `${esc(svc.name)} is still loaded in a tab, paused where you left it. Pick it back up and it resumes instantly.`
+        : svc.custom
+          ? `${esc(svc.name)} is still open. Jump back in — or park it and come back later.`
+          : `${esc(svc.name)} is still open in a separate window. Jump back in — or park it and come back later.`
+      : title
+        ? svc.custom
+          ? `Last opened ${formatRelative(first.last)}. Resume reopens this page.`
+          : `Last opened ${formatRelative(first.last)}. Resume reopens this page — ${esc(svc.name)} keeps your exact episode and timestamp.`
+        : svc.custom
+          ? `Last opened ${formatRelative(first.last)}. Resume reopens the last page you were on.`
+          : `Last opened ${formatRelative(first.last)}. Resume reopens the page you were last on — ${esc(svc.name)} keeps your exact episode and timestamp.`;
 
-    el.innerHTML = `<section class="continue-hero" data-art="${svc.custom ? "custom" : esc(svc.id)}" style="${gradientStyle(svc)}" aria-label="Featured continue card">
-        <span class="art-deco"></span>
-        ${heroWatermark(svc)}
+    el.innerHTML = `<section class="continue-hero ${hasThumb ? "has-thumb" : ""}" data-art="${svc.custom ? "custom" : esc(svc.id)}" style="${gradientStyle(svc)}" aria-label="Featured continue card">
+        ${hasThumb ? `<img class="continue-hero-thumb" data-thumb-for="${esc(svc.id)}" ${heroSrc ? `src="${heroSrc}"` : ""} alt="" aria-hidden="true">` : `<span class="art-deco" aria-hidden="true"></span>${heroWatermark(svc)}`}
         <div class="continue-copy">
-          <p class="eyebrow">${run ? '<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Playing now' : "Last opened"}</p>
+          <p class="eyebrow">${run ? '<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Still open' : title ? `Last watched on ${esc(svc.name)}` : "Last opened"}</p>
           <h2>${heading}</h2>
           <p>${desc}</p>
           <div class="hero-actions">
             <button class="btn btn-primary" type="button" data-open-service="${esc(svc.id)}">${icon("play")} ${run ? "Back to" : "Resume on"} ${esc(svc.name)}</button>
-            ${run
-              ? `<button class="btn btn-ghost" type="button" data-park="${esc(svc.id)}">Park player</button>`
-              : `<button class="btn btn-ghost" type="button" data-nav="home">All services</button>`}
+            <button class="btn btn-ghost" type="button" data-nav="home">All services</button>
           </div>
         </div>
       </section>
       ${rest.length
-        ? `<div class="continue-section-title"><h2>Also ready</h2><span class="section-count">${rest.length}</span></div>
+        ? `<div class="continue-section-title"><h2>Also ready</h2><span class="section-count">${rest.length} more connected service${rest.length === 1 ? "" : "s"}</span></div>
            <div class="continue-list">${rest.map((item, i) => resumeRowHTML(item, i)).join("")}</div>`
         : ""}
-      <div class="note-box">${icon("info")}<div><strong>How this page works:</strong> each streaming service keeps your exact episode, timestamp and watch history inside your own account. StreamHub never reads that private data — it keeps one <em>Resume</em> card per service so you can jump straight back to that service&rsquo;s Continue Watching.</div></div>`;
+      <div class="note-box">${icon("info")}<div><strong>How this page works:</strong> each streaming service keeps your exact episode, timestamp and watch history inside your own account. StreamHub never reads that private data — it saves the last page and video name for each connected service and reopens it in Resume, so the service continues from its own Continue Watching.</div></div>`;
+
+    ready.forEach((item) => { if (thumbVersion(item.svc.id)) ensureThumb(item.svc.id); });
   }
 
   // ---------------------------------------------------------------------------
@@ -725,9 +1165,19 @@
     }
   }
 
+  function connectFirstPanelHTML() {
+    return `<div class="empty-state" style="margin-bottom: 24px">
+      <div class="empty-icon">${icon("lock")}</div>
+      <h3>Connect a service first</h3>
+      <p>Open a service from Home and sign in once inside StreamHub. It joins Continue, Discover and Settings automatically — and Discover then shows popular picks for the services you&rsquo;re actually signed in to.</p>
+      <button class="btn btn-primary" type="button" data-nav="home">${icon("play")} Browse services</button>
+    </div>
+    <div class="note-box">${icon("info")}<div><strong>Why only connected services?</strong> Discover calls TMDB separately for each service you&rsquo;re signed in to, so the shelf only shows films and series you can actually watch. Connect another service and its row appears here.</div></div>`;
+  }
+
   function enterDiscover() {
     renderRegionSelect();
-    if (!state.payload.config.tmdb_key) {
+    if (!state.payload.config.tmdb_key || activeConnectedIds().length === 0) {
       renderDiscover();
       return;
     }
@@ -738,7 +1188,7 @@
 
   async function loadDiscover(force = false) {
     const d = state.discover;
-    if (!state.payload?.config.tmdb_key) {
+    if (!state.payload?.config.tmdb_key || activeConnectedIds().length === 0) {
       d.feed = null;
       d.error = null;
       d.loading = false;
@@ -760,7 +1210,7 @@
       }
     } catch (err) {
       const msg = String(err);
-      if (d.gen === myGen && !msg.includes("TMDB_KEY_MISSING")) d.error = msg;
+      if (d.gen === myGen && !msg.includes("TMDB_KEY_MISSING") && !msg.includes("CONNECT_SERVICE_FIRST")) d.error = msg;
     } finally {
       if (d.gen === myGen) d.loading = false;
       if (state.view === "discover") renderDiscover();
@@ -864,13 +1314,14 @@
     renderRegionSelect();
     const cfg = state.payload.config;
     const hasKey = !!cfg.tmdb_key.trim();
+    const hasServices = activeConnectedIds().length > 0;
     const d = state.discover;
     const filter = d.filter;
 
     // Header controls reflect state.
     const refreshBtn = $("discoverRefresh");
     if (refreshBtn) {
-      refreshBtn.disabled = !hasKey || d.loading;
+      refreshBtn.disabled = !hasKey || !hasServices || d.loading;
       refreshBtn.classList.toggle("spinning", d.loading);
       refreshBtn.title = d.loading ? "Refreshing recommendations…" : "Refresh recommendations";
     }
@@ -878,12 +1329,16 @@
       const active = chip.dataset.dtype === filter;
       chip.classList.toggle("is-active", active);
       chip.setAttribute("aria-pressed", active ? "true" : "false");
-      chip.disabled = !hasKey || !d.feed;
+      chip.disabled = !hasKey || !hasServices || !d.feed;
     });
 
     if (!hasKey) {
       body.innerHTML = setupPanelHTML();
       bindDiscoverSetup();
+      return;
+    }
+    if (!hasServices) {
+      body.innerHTML = connectFirstPanelHTML();
       return;
     }
     if (d.loading && !d.feed) {
@@ -1007,7 +1462,7 @@
       return;
     }
     const rowOpen = ev.target.closest("[data-row-open]");
-    if (rowOpen) { handleOpenService(rowOpen.dataset.rowOpen); return; }
+    if (rowOpen) { handleOpenService(rowOpen.dataset.rowOpen, { home: true }); return; }
     const poster = ev.target.closest("[data-poster]");
     if (poster) {
       const entry = state.discover.index.get(poster.dataset.poster);
@@ -1060,7 +1515,7 @@
     });
     entry.modal.querySelector("#detailHome")?.addEventListener("click", () => {
       closeModal(entry);
-      handleOpenService(row.service_id);
+      handleOpenService(row.service_id, { home: true });
     });
   }
 
@@ -1102,26 +1557,38 @@
     const browsers = p.browsers || [];
     const autoName = browsers[0]?.name || "Microsoft Edge";
     const selectedBrowser = c.browser === "auto" || browsers.some((b) => b.key === c.browser) ? c.browser : "auto";
+    const connected = allServices().filter((svc) => isSignedIn(svc.id) && !isHidden(svc.id));
 
     root.innerHTML = `<div class="settings-body">
       <section class="settings-card">
         <div class="settings-card-head"><span class="sc-icon">${icon("monitor")}</span><div><h2>Playback</h2><p>How players behave around each other.</p></div></div>
         <div class="set-row">
-          <div class="set-info"><h3>Park the previous player</h3><p>Close the last service before opening another. Keeps one player running, so RAM and CPU stay as low as possible.</p></div>
-          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.auto_close_previous}" aria-label="Park the previous player" data-flag="auto_close_previous"></button></div>
+          <div class="set-info"><h3>Close pop-out players when opening another</h3><p>Opening a service closes any player that was popped out into a separate browser window. In-app tabs always stay open until you close them, so switching stays instant.</p></div>
+          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.auto_close_previous}" aria-label="Close pop-out players when opening another" data-flag="auto_close_previous"></button></div>
         </div>
         <div class="set-row">
-          <div class="set-info"><h3>Minimize StreamHub while watching</h3><p>Step out of the way when a player opens, and come back automatically when you close it.</p></div>
-          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.minimize_on_watch}" aria-label="Minimize StreamHub while watching" data-flag="minimize_on_watch"></button></div>
+          <div class="set-info"><h3>Minimize StreamHub for pop-out players</h3><p>When you pop a player out into a separate browser window, step back and come back automatically when it closes. In-app players never minimize StreamHub.</p></div>
+          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.minimize_on_watch}" aria-label="Minimize StreamHub for pop-out players" data-flag="minimize_on_watch"></button></div>
         </div>
         <div class="set-row">
-          <div class="set-info"><h3>Launch players maximized</h3><p>Open each service window full-screen sized. Turn off for a roomier 1360 × 860 window.</p></div>
-          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.launch_maximized}" aria-label="Launch players maximized" data-flag="launch_maximized"></button></div>
+          <div class="set-info"><h3>Launch pop-out players maximized</h3><p>Open popped-out browser windows full-screen sized. In-app players already fill the StreamHub window.</p></div>
+          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.launch_maximized}" aria-label="Launch pop-out players maximized" data-flag="launch_maximized"></button></div>
         </div>
         <div class="set-row">
-          <div class="set-info"><h3>Browser engine</h3><p>Auto uses ${esc(autoName)}, which handles DRM playback best on Windows. Each engine has its own sign-ins, so switching engines asks you to sign in again.</p></div>
-          <div class="set-control"><div class="field-select-wrap"><select class="field" id="setBrowser" aria-label="Browser engine">${browserOptionsHTML(browsers, selectedBrowser)}</select></div></div>
+          <div class="set-info"><h3>Pop-out browser engine</h3><p>Only used if you choose “Open in a separate window” from the player bar (troubleshooting). Auto uses ${esc(autoName)}. Pop-out sign-ins are separate from the in-app player.</p></div>
+          <div class="set-control"><div class="field-select-wrap"><select class="field" id="setBrowser" aria-label="Pop-out browser engine">${browserOptionsHTML(browsers, selectedBrowser)}</select></div></div>
         </div>
+      </section>
+
+      <section class="settings-card">
+        <div class="settings-card-head"><span class="sc-icon">${icon("lock")}</span><div><h2>Connected services</h2><p>Signed-in services that power Home, Continue and Discover.</p></div></div>
+        ${connected.length
+          ? `<div class="connected-list">${connected.map((svc) => `<div class="connected-row" style="${gradientStyle(svc)}">
+              <span class="resume-tile"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>
+              <div class="connected-info"><strong>${esc(svc.name)}</strong><small>Signed in · session saved on this PC</small></div>
+              <button class="btn btn-quiet btn-sm" type="button" data-reset-service="${esc(svc.id)}">Reset sign-in</button>
+            </div>`).join("")}</div>`
+          : `<div class="set-block"><p style="margin:4px 0 0;max-width:64ch">No services connected yet. Open a service from Home and sign in once — it joins this list, Continue and Discover automatically and won&rsquo;t ask you to log in again.</p></div>`}
       </section>
 
       <section class="settings-card">
@@ -1145,8 +1612,8 @@
       <section class="settings-card">
         <div class="settings-card-head"><span class="sc-icon">${icon("folder")}</span><div><h2>Storage &amp; sessions</h2><p>Everything StreamHub saves lives on this PC.</p></div></div>
         <div class="set-block">
-          <h3>Browser profiles</h3>
-          <p>Each service gets its own isolated browser profile. Cookies and sign-ins never mix between services.</p>
+          <h3>Player profiles</h3>
+          <p>Each service gets its own isolated WebView2 profile for the in-app player. Sign-ins never mix, and Reset sign-in removes just that service&rsquo;s folder.</p>
           <div class="field-row">
             <span class="code-path" title="${esc(p.paths.profiles_dir)}">${esc(p.paths.profiles_dir)}</span>
             <button class="btn btn-ghost btn-sm" id="openProfiles" type="button">${icon("folder")} Open folder</button>
@@ -1193,6 +1660,10 @@
     root.querySelectorAll("[data-flag]").forEach((btn) => btn.addEventListener("click", () => {
       toggleFlag(btn.dataset.flag, btn.getAttribute("aria-checked") !== "true", btn);
     }));
+    root.querySelectorAll("[data-reset-service]").forEach((btn) => btn.addEventListener("click", () => {
+      const svc = findService(btn.dataset.resetService);
+      if (svc) confirmResetService(svc);
+    }));
 
     const browserSel = root.querySelector("#setBrowser");
     browserSel?.addEventListener("change", async (ev) => {
@@ -1201,7 +1672,7 @@
       try {
         const next = await invoke("set_browser", { key });
         applyPayload(next);
-        toast("Browser engine updated. New players will use it.", "info", 3600);
+        toast("Browser engine updated. It will be used for popped-out players.", "info", 3600);
       } catch (err) {
         ev.target.value = state.payload.config.browser;
         ev.target.disabled = false;
@@ -1291,7 +1762,7 @@
   async function resetAllSessions() {
     const ok = await confirmDialog({
       title: "Reset every sign-in?",
-      bodyHtml: "This closes any open player and clears all saved browser sessions for the services on this PC. You&rsquo;ll sign in again next time. Your subscriptions themselves aren&rsquo;t affected.",
+      bodyHtml: "This closes any open player and clears all saved player sessions for the services on this PC. They will leave Continue, Discover and Settings, and you&rsquo;ll sign in again next time. Your subscriptions themselves aren&rsquo;t affected.",
       confirmLabel: "Reset all sign-ins",
       cancelLabel: "Cancel",
       danger: true,
@@ -1342,15 +1813,15 @@
           <div class="onboard-steps">
             <div class="onboard-step">
               <span class="step-icon">${icon("lock")}</span>
-              <div><h3>Sign in on the official site</h3><p>Netflix, Prime Video and the rest open in their own clean app window. Your password goes only to them — StreamHub never sees it.</p></div>
+              <div><h3>Sign in inside StreamHub</h3><p>Netflix, Prime Video and the rest open on their official pages right inside this window. Your password goes only to them.</p></div>
             </div>
             <div class="onboard-step">
               <span class="step-icon">${icon("monitor")}</span>
-              <div><h3>One stream at a time</h3><p>Starting another service parks the previous window, so only one player is ever running.</p></div>
+              <div><h3>Connected once, ready forever</h3><p>After you sign in, the service joins Continue, Discover and Settings automatically. Your session stays saved on this PC, so it won&rsquo;t ask again.</p></div>
             </div>
             <div class="onboard-step">
               <span class="step-icon">${icon("playCircle")}</span>
-              <div><h3>Pick up where you left off</h3><p>Each service remembers the exact episode and timestamp. StreamHub keeps your resume cards one page away.</p></div>
+              <div><h3>One player, always light</h3><p>One service runs at a time inside the app. Opening another closes the previous player, and each service keeps your exact place.</p></div>
             </div>
           </div>
           <div class="modal-actions between">
@@ -1378,7 +1849,7 @@
         <div class="modal-head">
           <p class="eyebrow">Custom service</p>
           <h2 class="display" id="addTitle" style="font-size:36px">Add a <em>service.</em></h2>
-          <p style="margin:8px 0 0;font-size:13.5px;line-height:1.6;color:var(--text-2)">For a niche streamer or a site you already use. It opens in the same clean app window as the built-in services.</p>
+          <p style="margin:8px 0 0;font-size:13.5px;line-height:1.6;color:var(--text-2)">For a niche streamer or a site you already use. It opens inside StreamHub on the service&rsquo;s official site, just like the built-in services.</p>
         </div>
         <form class="modal-body" id="addServiceForm" novalidate>
           <div class="form-row">
@@ -1545,13 +2016,15 @@
 
   async function requestClose() {
     if (!state.payload) { invoke("quit_app"); return; }
-    if (state.payload.running.length > 0) { openCloseConfirmModal(); return; }
+    // The embedded player lives inside this window, so closing the window
+    // simply closes it too. Only separate pop-out browser windows need a prompt.
+    if (externalRunning().length > 0) { openCloseConfirmModal(); return; }
     try { await invoke("quit_app"); } catch (_) { /* ignore */ }
   }
 
   function openCloseConfirmModal() {
     if (!state.payload || state.modals.some((m) => m.type === "close")) return;
-    const names = state.payload.running.map((r) => findService(r.service_id)?.name || r.service_id);
+    const names = externalRunning().map((r) => findService(r.service_id)?.name || r.service_id);
     const label = names.join(", ");
     const plural = names.length > 1;
     confirmDialog({
@@ -1571,30 +2044,47 @@
   function updatingOpenUI() {
     if (state.view === "home") renderHome();
     else if (state.view === "continue") renderContinue();
+    renderSidebar();
+    renderPlayerTabs();
   }
 
-  async function handleOpenService(id, { query = null } = {}) {
+  async function handleOpenService(id, { query = null, home = false } = {}) {
     if (!state.payload || state.launching.has(id)) return;
     const svc = findService(id);
     if (!svc) { toast("That service isn&rsquo;t available.", "error"); return; }
+    const useSearch = !!query && svc.hasSearch;
+    const explicitNav = home || useSearch;
     const running = runningFor(id);
     if (running) {
-      try { await invoke("focus_player", { id }); }
-      catch (err) { toast(esc(String(err)), "error"); pollSoon(300); }
-      return;
+      if (running.browser_key === "embedded") {
+        if (!explicitNav) {
+          // Already loaded in a tab: switch instantly, no reload.
+          if (activePlayerId() === id) {
+            try {
+              const next = await invoke("focus_player", { id });
+              if (next) applyPayload(next);
+            } catch (err) { toast(esc(String(err)), "error"); pollSoon(300); }
+          } else {
+            await switchPlayer(id);
+          }
+          return;
+        }
+        // Explicit search / "open home": native side navigates the open tab.
+      } else {
+        try { await invoke("focus_player", { id }); }
+        catch (err) { toast(esc(String(err)), "error"); pollSoon(300); }
+        return;
+      }
     }
-    const firstTime = !isSetupDone(id);
-    const useSearch = !!query && svc.hasSearch;
     state.launching.add(id);
     updatingOpenUI();
     try {
       const next = useSearch
         ? await invoke("launch_search", { id, query })
-        : await invoke("launch_service", { id });
+        : home
+          ? await invoke("launch_service", { id, home: true })
+          : await invoke("launch_service", { id });
       applyPayload(next);
-      if (firstTime) {
-        toast(`<strong>${esc(svc.name)} is opening.</strong> Sign in on its official page — StreamHub never sees your password.`, "info", 6500);
-      }
     } catch (err) {
       toast(`<strong>${esc(svc.name)} didn&rsquo;t open.</strong> ${esc(String(err))}`, "error", 6500);
     } finally {
@@ -1604,16 +2094,8 @@
     }
   }
 
-  async function handlePark(id, trigger) {
-    if (trigger) { trigger.disabled = true; trigger.textContent = "Parking…"; }
-    try {
-      const next = await invoke("stop_player", { id });
-      applyPayload(next);
-    } catch (err) {
-      if (trigger) trigger.disabled = false;
-      toast(esc(String(err)), "error");
-      updatingOpenUI();
-    }
+  async function handlePark() {
+    await parkPlayers();
   }
 
   async function togglePin(id) {
@@ -1631,28 +2113,159 @@
     if (!svc) return;
     const cfg = state.payload.config;
     const pinned = cfg.pinned.includes(id);
-    const ready = isSetupDone(id) || lastUsed(id) > 0;
+    const ready = isSignedIn(id);
     const custom = !!svc.custom;
     const html = `<div class="popover-head">${esc(svc.name)}</div>
       <button class="popover-item" type="button" role="menuitem" data-p="pin">${icon(pinned ? "star" : "starFill")}${pinned ? "Unpin from top" : "Pin to top"}</button>
       <button class="popover-item" type="button" role="menuitem" data-p="browser">${icon("external")}Open in default browser</button>
       ${ready ? `<div class="popover-sep"></div><button class="popover-item" type="button" role="menuitem" data-p="reset">${icon("reset")}Reset sign-in…</button>` : ""}
-      ${custom ? `<button class="popover-item danger" type="button" role="menuitem" data-p="remove">${icon("trash")}Remove service…</button>` : ""}`;
+      <div class="popover-sep"></div>
+      ${custom
+        ? `<button class="popover-item danger" type="button" role="menuitem" data-p="remove">${icon("trash")}Remove service…</button>`
+        : `<button class="popover-item" type="button" role="menuitem" data-p="hide">${icon("x")}Remove from Home</button>`}`;
     openPopover(trigger, html, {
       label: `${svc.name} options`,
       onPick: async (action) => {
         if (action === "pin") { await togglePin(id); return; }
         if (action === "browser") { openExternal(svc.url); return; }
         if (action === "reset") { await confirmResetService(svc); return; }
+        if (action === "hide") { await hideService(svc); return; }
         if (action === "remove") { await confirmRemoveCustom(svc); }
       },
+    });
+  }
+
+  async function hideService(svc) {
+    try {
+      const next = await invoke("set_service_hidden", { id: svc.id, hidden: true });
+      applyPayload(next);
+      toast(`${esc(svc.name)} removed from Home. Add it back anytime with Manage.`, "info", 4000);
+    } catch (err) {
+      toast(esc(String(err)), "error");
+    }
+  }
+
+  function manageRowHTML(svc, kind) {
+    const grad = gradientStyle(svc);
+    const tile = `<span class="resume-tile" aria-hidden="true"><span>${esc(svc.monogram || initialsOf(svc.name))}</span></span>`;
+    if (kind === "available") {
+      return `<div class="manage-row" style="${grad}">
+        ${tile}
+        <div class="connected-info">
+          <strong>${esc(svc.name)}</strong>
+          <small>${svc.custom ? "Custom service &middot; open it, then mark yourself signed in" : "Not connected yet &middot; sign in on its official site"}</small>
+        </div>
+        <button class="btn btn-ghost btn-sm manage-signin" type="button" data-manage-open="${esc(svc.id)}">${svc.custom ? "Open" : "Sign in"} ${icon("arrowRight")}</button>
+      </div>`;
+    }
+    const hidden = kind === "hidden";
+    return `<div class="manage-row" style="${grad}">
+      ${tile}
+      <div class="connected-info">
+        <strong>${esc(svc.name)}</strong>
+        <small>${hidden ? "Hidden from Home, Continue, Discover and sidebar" : (svc.custom ? "On Home &middot; Open" : "On Home &middot; Connected")}</small>
+      </div>
+      ${hidden
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-manage-show="${esc(svc.id)}">${icon("plus")} Add</button>`
+        : (svc.custom
+          ? `<button class="btn btn-quiet btn-sm" type="button" data-manage-delete="${esc(svc.id)}">Delete</button>`
+          : `<button class="btn btn-quiet btn-sm manage-remove" type="button" data-manage-hide="${esc(svc.id)}">Remove</button>`)}
+    </div>`;
+  }
+
+  function manageListHTML() {
+    const all = allServices();
+    const onHome = all.filter((svc) => isSignedIn(svc.id) && !isHidden(svc.id));
+    const hidden = all.filter((svc) => isSignedIn(svc.id) && isHidden(svc.id));
+    const available = all.filter((svc) => !isSignedIn(svc.id));
+    let html = `<div class="manage-group">
+      <div class="manage-group-head"><span>On your Home</span><span class="section-count">${onHome.length}</span></div>
+      ${onHome.length ? onHome.map((svc) => manageRowHTML(svc, "on")).join("") : '<p class="manage-empty">Nothing on Home yet. Sign in to a service below and it joins Home automatically.</p>'}
+    </div>`;
+    if (hidden.length) {
+      html += `<div class="manage-group">
+        <div class="manage-group-head"><span>Hidden from Home</span><span class="section-count">${hidden.length}</span></div>
+        ${hidden.map((svc) => manageRowHTML(svc, "hidden")).join("")}
+      </div>`;
+    }
+    if (available.length) {
+      html += `<div class="manage-group">
+        <div class="manage-group-head"><span>Add a subscription</span><span class="section-count">${available.length}</span></div>
+        ${available.map((svc) => manageRowHTML(svc, "available")).join("")}
+      </div>`;
+    }
+    return html;
+  }
+
+  function openManageSubscriptionsModal() {
+    const entry = openModal({
+      type: "manage",
+      className: "modal-wide",
+      labelledBy: "manageTitle",
+      dismissible: true,
+      html: `<button class="modal-x" type="button" data-close-modal aria-label="Close">${icon("x")}</button>
+        <div class="modal-head">
+          <p class="eyebrow">Subscriptions</p>
+          <h2 class="display" id="manageTitle">Manage your <em>Home.</em></h2>
+          <p style="margin:8px 0 0;font-size:13.5px;line-height:1.62;color:var(--text-2)">Your Home shows only the services you&rsquo;re signed in to. Remove one to hide it across StreamHub &mdash; your sign-in stays saved. Sign in to a new service and it joins Home automatically.</p>
+        </div>
+        <div class="modal-body">
+          <div id="manageList"></div>
+          <div class="modal-actions between manage-foot">
+            <button class="btn btn-ghost btn-sm" type="button" id="manageAddCustom">${icon("plus")} Add custom service</button>
+            <button class="btn btn-primary" type="button" data-close-modal>Done</button>
+          </div>
+        </div>`,
+    });
+    const list = entry.modal.querySelector("#manageList");
+    const refresh = () => { list.innerHTML = manageListHTML(); };
+    refresh();
+
+    entry.modal.addEventListener("click", async (ev) => {
+      const openBtn = ev.target.closest("[data-manage-open]");
+      if (openBtn) {
+        const svc = findService(openBtn.dataset.manageOpen);
+        closeModal(entry);
+        if (svc) await handleOpenService(svc.id);
+        return;
+      }
+      const hideBtn = ev.target.closest("[data-manage-hide]");
+      if (hideBtn) {
+        hideBtn.disabled = true;
+        try {
+          const next = await invoke("set_service_hidden", { id: hideBtn.dataset.manageHide, hidden: true });
+          applyPayload(next);
+          refresh();
+        } catch (err) { toast(esc(String(err)), "error"); hideBtn.disabled = false; }
+        return;
+      }
+      const showBtn = ev.target.closest("[data-manage-show]");
+      if (showBtn) {
+        showBtn.disabled = true;
+        try {
+          const next = await invoke("set_service_hidden", { id: showBtn.dataset.manageShow, hidden: false });
+          applyPayload(next);
+          refresh();
+        } catch (err) { toast(esc(String(err)), "error"); showBtn.disabled = false; }
+        return;
+      }
+      const delBtn = ev.target.closest("[data-manage-delete]");
+      if (delBtn) {
+        const svc = findService(delBtn.dataset.manageDelete);
+        if (svc) { closeModal(entry); await confirmRemoveCustom(svc); }
+        return;
+      }
+      if (ev.target.closest("#manageAddCustom")) {
+        closeModal(entry);
+        openAddServiceModal();
+      }
     });
   }
 
   async function confirmResetService(svc) {
     const ok = await confirmDialog({
       title: `Reset sign-in for ${svc.name}?`,
-      bodyHtml: "This parks the player if it&rsquo;s open and clears this service&rsquo;s saved browser session on this PC. You&rsquo;ll sign in again next time.",
+      bodyHtml: "This closes the player if it&rsquo;s open and clears this service&rsquo;s saved session on this PC. You&rsquo;ll sign in again next time, and it will leave Continue, Discover and Settings until you do.",
       confirmLabel: "Reset sign-in",
       cancelLabel: "Cancel",
       danger: true,
@@ -1671,7 +2284,7 @@
   async function confirmRemoveCustom(svc) {
     const ok = await confirmDialog({
       title: `Remove ${svc.name}?`,
-      bodyHtml: "This removes the custom service card and clears its saved browser session on this PC. Built-in services are not affected.",
+      bodyHtml: "This removes the custom service card, closes its player if open, and clears its saved session on this PC. Built-in services are not affected.",
       confirmLabel: "Remove service",
       cancelLabel: "Cancel",
       danger: true,
@@ -1698,6 +2311,7 @@
   // ---------------------------------------------------------------------------
   function bindStatic() {
     $("addServiceBtn")?.addEventListener("click", openAddServiceModal);
+    $("manageServicesBtn")?.addEventListener("click", openManageSubscriptionsModal);
 
     const search = $("homeSearch");
     search?.addEventListener("input", (ev) => {
@@ -1739,8 +2353,62 @@
     $("winMax")?.addEventListener("click", () => winApi()?.toggleMaximize());
     $("winClose")?.addEventListener("click", requestClose);
     document.querySelector(".drag-strip")?.addEventListener("dblclick", () => winApi()?.toggleMaximize());
+    document.querySelector(".player-drag")?.addEventListener("dblclick", () => winApi()?.toggleMaximize());
+    $("playerBack")?.addEventListener("click", parkPlayers);
+    $("playerPopout")?.addEventListener("click", popOutPlayer);
+    $("playerAuth")?.addEventListener("click", markSignedInFromBar);
+    $("playerTabAdd")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const picker = $("playerPicker");
+      if (picker && !picker.hidden) closeStripPicker(true);
+      else openStripPicker();
+    });
+    $("playerPickerClose")?.addEventListener("click", () => closeStripPicker(true));
+    $("playerPickerSearch")?.addEventListener("input", (ev) => renderStripPicker(ev.target.value));
+    $("playerPickerSearch")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        const first = $("playerPickerList")?.querySelector("[data-pp-pick]");
+        if (first) first.click();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault(); ev.stopPropagation(); closeStripPicker(true);
+      } else if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        $("playerPickerList")?.querySelector("[data-pp-pick]")?.focus();
+      }
+    });
+    $("playerPickerList")?.addEventListener("click", (ev) => {
+      const chip = ev.target.closest("[data-pp-pick]");
+      if (!chip) return;
+      const id = chip.dataset.ppPick;
+      closeStripPicker(false);
+      if (embeddedTabs().some((t) => t.service_id === id)) switchPlayer(id);
+      else handleOpenService(id);
+    });
+    $("playerPickerList")?.addEventListener("wheel", (ev) => {
+      if (ev.deltaY === 0) return;
+      const el = ev.currentTarget;
+      if (el.scrollWidth > el.clientWidth) { el.scrollLeft += ev.deltaY; ev.preventDefault(); }
+    }, { passive: false });
+    $("playerPickerList")?.addEventListener("keydown", (ev) => {
+      const chips = [...ev.currentTarget.querySelectorAll("[data-pp-pick]")];
+      if (!chips.length) return;
+      const idx = chips.indexOf(document.activeElement);
+      if (ev.key === "ArrowRight") { ev.preventDefault(); chips[(idx + 1) % chips.length].focus(); }
+      else if (ev.key === "ArrowLeft") { ev.preventDefault(); chips[(idx - 1 + chips.length) % chips.length].focus(); }
+      else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeStripPicker(true); }
+    });
+    $("playerTabsScroll")?.addEventListener("wheel", (ev) => {
+      if (ev.deltaY === 0) return;
+      const el = ev.currentTarget;
+      if (el.scrollWidth > el.clientWidth) {
+        el.scrollLeft += ev.deltaY;
+        ev.preventDefault();
+      }
+    }, { passive: false });
 
     window.addEventListener("focus", () => { if (state.ready) pollOnce(); });
+    window.addEventListener("resize", () => { if (activePlayerId()) layoutPlayer(); });
 
     window.addEventListener("keydown", (ev) => {
       if (state.modals.length > 0) return;
@@ -1758,6 +2426,8 @@
         return;
       }
       if (ev.key === "Escape") {
+        const picker = $("playerPicker");
+        if (picker && !picker.hidden) { closeStripPicker(true); return; }
         if (state.popover) { closePopover(true); return; }
       }
     });
@@ -1769,10 +2439,18 @@
       if (nav) { switchView(nav.dataset.nav); return; }
       const closeBtn = ev.target.closest("[data-close-modal]");
       if (closeBtn) { const top = state.modals[state.modals.length - 1]; if (top) closeModal(top); return; }
+      const manageOpen = ev.target.closest("[data-open-manage]");
+      if (manageOpen) { openManageSubscriptionsModal(); return; }
+      const closeTab = ev.target.closest("[data-close-tab]");
+      if (closeTab) { ev.preventDefault(); ev.stopPropagation(); closePlayerTab(closeTab.dataset.closeTab); return; }
+      const switchTab = ev.target.closest("[data-switch-player]");
+      if (switchTab) { ev.preventDefault(); switchPlayer(switchTab.dataset.switchPlayer); return; }
+      const closeTabs = ev.target.closest("[data-close-tabs]");
+      if (closeTabs) { ev.preventDefault(); closeAllPlayerTabs(); return; }
       const open = ev.target.closest("[data-open-service]");
       if (open) { handleOpenService(open.dataset.openService); return; }
       const park = ev.target.closest("[data-park]");
-      if (park) { handlePark(park.dataset.park, park); return; }
+      if (park) { handlePark(); return; }
       const pin = ev.target.closest("[data-pin]");
       if (pin) { togglePin(pin.dataset.pin); return; }
       const menu = ev.target.closest("[data-menu]");

@@ -22,6 +22,46 @@
     </button>
   </div>
 
+  <header class="player-bar" id="playerBar" aria-label="In-app player">
+    <button class="player-back" id="playerBack" type="button" title="Park player and return to StreamHub" aria-label="Park player and return to StreamHub">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+      <span>StreamHub</span>
+    </button>
+    <span class="player-divider" aria-hidden="true"></span>
+    <span class="player-tile" id="playerTile" aria-hidden="true"><span id="playerMonogram">S</span></span>
+    <span class="player-title">
+      <strong id="playerName">Service</strong>
+      <small>Official site · inside StreamHub</small>
+    </span>
+    <div class="player-drag" data-tauri-drag-region></div>
+    <button class="player-auth" id="playerAuth" type="button" title="Already signed in? Mark this service as connected.">
+      <span class="auth-dot" aria-hidden="true"></span>
+      <span id="playerAuthLabel">I&rsquo;m signed in</span>
+    </button>
+    <span class="player-mem" id="playerMem" title="StreamHub + embedded player private memory">—</span>
+    <button class="player-btn" id="playerPopout" type="button" title="Open in a separate window instead" aria-label="Open in a separate window instead">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16L16 8M9 8h7v7"/></svg>
+    </button>
+  </header>
+
+  <div class="player-tabs" id="playerTabs" aria-label="Open player tabs">
+    <div class="player-tabs-scroll" id="playerTabsScroll" role="tablist" aria-label="Switch player"></div>
+    <button class="player-tab-add" id="playerTabAdd" type="button" title="Open another service as a tab" aria-label="Open another service as a tab" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Open service</span>
+    </button>
+    <div class="player-picker" id="playerPicker" hidden>
+      <label class="pp-search" for="playerPickerSearch">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+        <input id="playerPickerSearch" type="text" placeholder="Open a service…" autocomplete="off" spellcheck="false" aria-label="Search services to open">
+      </label>
+      <div class="pp-list" id="playerPickerList" role="listbox" aria-label="Services"></div>
+      <button class="pp-close" id="playerPickerClose" type="button" title="Back to tabs (Esc)" aria-label="Back to tabs">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+      </button>
+    </div>
+  </div>
+
   <div class="app" id="app">
     <aside class="sidebar" aria-label="Primary">
       <button class="brand" type="button" data-nav="home" aria-label="StreamHub home">
@@ -51,6 +91,11 @@
           <span>Settings</span>
         </button>
       </nav>
+
+      <div class="side-section hidden" id="sideApps">
+        <p class="side-label">Your apps</p>
+        <div class="side-apps" id="sideAppsList"></div>
+      </div>
 
       <div class="sidebar-spacer"></div>
 
@@ -84,7 +129,7 @@
             <div class="head-copy">
               <p class="eyebrow" id="homeEyebrow">Your screening room</p>
               <h1 id="homeTitle">What are we <em>watching?</em></h1>
-              <p class="lede" id="homeLede">Every subscription in one quiet place. Sign in once on each official site — we&rsquo;ll keep it ready.</p>
+              <p class="lede" id="homeLede">Your subscriptions, front and center. Sign in once on each official site &mdash; StreamHub keeps it ready.</p>
             </div>
             <div class="head-actions">
               <label class="search-box" for="homeSearch">
@@ -103,12 +148,18 @@
 
           <div class="section-head">
             <div class="section-title">
-              <h2>Your services</h2>
+              <h2 id="servicesTitle">Your subscriptions</h2>
               <span class="section-count" id="serviceCount">0</span>
             </div>
-            <div class="chips" id="homeFilters" role="group" aria-label="Filter services">
-              <button class="chip is-active" type="button" data-filter="all">All</button>
-              <button class="chip" type="button" data-filter="pinned">Pinned</button>
+            <div class="section-tools">
+              <button class="btn btn-quiet btn-sm manage-btn" type="button" id="manageServicesBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+                <span>Manage</span>
+              </button>
+              <div class="chips" id="homeFilters" role="group" aria-label="Filter services">
+                <button class="chip is-active" type="button" data-filter="all">All</button>
+                <button class="chip" type="button" data-filter="pinned">Pinned</button>
+              </div>
             </div>
           </div>
           <div class="service-grid" id="serviceGrid"></div>
@@ -116,11 +167,11 @@
           <section class="light-strip" aria-label="How StreamHub works">
             <div class="light-item">
               <span class="light-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-2.8 8-7 10-4.2-2-7-5.5-7-10V6z"/><path d="M9 12l2.2 2.2L15.2 10"/></svg></span>
-              <div><h3>Official sites only</h3><p>Each service opens in its own clean browser window. Your password goes only to them.</p></div>
+              <div><h3>Official sites, inside this app</h3><p>Each service opens on its official page right inside StreamHub. Your password goes only to them.</p></div>
             </div>
             <div class="light-item">
               <span class="light-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg></span>
-              <div><h3>One player at a time</h3><p>Starting another stream parks the last one, so your PC stays light.</p></div>
+              <div><h3>Instant tabs between services</h3><p>Open players stay ready in tabs at the top. Switch between them in a blink without signing in again.</p></div>
             </div>
             <div class="light-item">
               <span class="light-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6"/><path d="M4 4v4.5h4.5"/></svg></span>

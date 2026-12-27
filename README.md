@@ -1,8 +1,8 @@
 # StreamHub
 
-**One quiet home for every streaming subscription on your PC.**
+**One quiet window for every streaming subscription on your PC.**
 
-StreamHub is a lightweight Windows hub for the services you already pay for — Netflix, Prime Video, Disney+, HBO Max, Apple TV+, JioHotstar, Hulu, YouTube, Crunchyroll, Paramount+, Peacock and any custom site you add. Built in **Rust** with Tauri.
+StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, Disney+, HBO Max, Apple TV+, JioHotstar, Hulu, YouTube, Crunchyroll, Paramount+, Peacock and any custom site **inside its own window**. Sign in once on each official page — StreamHub remembers the session, marks the service as connected, and brings it into Home, Continue, Discover and the sidebar automatically. Open services stay loaded as **instant tabs** at the top, and **Continue** shows the real video name and official cover artwork for each one. Built in **Rust** with Tauri, using the system WebView2 runtime.
 
 ![StreamHub home screen](docs/screenshots/home.png)
 
@@ -10,155 +10,192 @@ StreamHub is a lightweight Windows hub for the services you already pay for — 
 
 ## What StreamHub is — and what it isn't
 
-**It is:** a fast, native-feeling launcher that opens each service's **official website** in its own clean, chromeless Edge/Chrome app window. You sign in there, with your own account. StreamHub keeps that session for you, parks the previous player when you open another, and measures its own memory use live.
+**It is:** a single-window home for the subscriptions you already pay for. Each service loads its **official website** in an embedded WebView2 player inside StreamHub, with a slim player bar and a tab strip on top: back to StreamHub, open tabs, connection status, live memory and a troubleshooting pop-out button. Each service gets its own persistent browser profile, so once you sign in you stay signed in.
 
-**It isn't:** a DRM workaround or a third-party Netflix/Disney player. Those services only allow playback inside their own apps, sites and approved SDKs. StreamHub does not host, record, decrypt, proxy or redistribute video, never sees your provider passwords, and never touches their DRM. Playback and watch history stay with each provider.
+**It isn't:** a DRM workaround or a third-party Netflix/Disney player. StreamHub does not host, record, decrypt, proxy or redistribute video, and it never sees your provider passwords. Playback, DRM and watch history stay with each provider's official page. On this machine WebView2 reports **Widevine (CENC + CBCS)** support, which is what browsers use for these services; StreamHub relies on that standard encrypted-media stack and leaves the login, licensing and playback to the service itself.
 
 | You get | How |
 |---|---|
-| Sign in once per service | Official site opens in its own browser profile, stored on your PC |
-| One stream at a time | Opening a service parks the previous browser window automatically |
-| "Continue watching" page | One resume card per service, ordered by when you last used it |
-| Discover across services | Popular films + series per service via your own free TMDB key |
-| Custom services | Add any niche streamer with its website address |
-| Low overhead | Rust backend; no Electron, no bundled Chromium; UI runs on the system WebView2 runtime |
-| In-app updates | Checks GitHub Releases daily or on demand, shows release notes, can skip a version, and swaps the portable exe on update |
+| Everything opens inside StreamHub | Official site loads in an embedded WebView2 player below the player bar — no extra app window |
+| Instant service tabs | Open players stay loaded in tabs at the top; switching is a show/hide swap (about 40–50 ms) with no reload |
+| Sign in once, stay signed in | Persistent WebView2 profile per service under `%LOCALAPPDATA%\StreamHub\embedded\<service>` |
+| Automatic connection | Login-route + cookie-name detection marks the service **Connected**; an "I'm signed in" button in the player bar is a manual fallback |
+| Subscription-first Home | Home lists only the services you're signed in to; Manage lets you add or remove subscriptions at any time |
+| Real names + thumbnails in Continue | The player reads each page's Media Session title and official artwork, so DRM-protected streams still get the right video name and cover instead of a black frame |
+| Connected services everywhere | Connected subscriptions power **Home**, **Continue**, **Discover**, the **sidebar** and the **Connected services** list in **Settings** |
+| Low overhead when idle | Rust backend, no Electron, no bundled Chromium; background tabs are paused, and closed tabs free their memory immediately |
+| Discover across services | Popular films + series per *connected* service via your own free TMDB key |
+| Custom services | Add any niche streamer by website address; it opens in the same in-app player and tab strip |
+| Pop-out fallback | Optional troubleshooting button opens the page in a separate Edge/Chrome app window |
+| In-app updates | Daily or manual GitHub Releases check, release notes, skip version, swaps exe + loader DLL and restarts |
 
-### Why "Continue watching" has one card per service, not episode names
+### Everything follows your connected subscriptions
 
-Netflix, Prime Video, Disney+ and the rest keep your exact episode, timestamp and watch history inside your account and do not expose it to third-party apps. StreamHub can't (and shouldn't) scrape that private data. Instead:
+- **Home** — defaults to **Your subscriptions**: only services you're signed in to, with **Ready / Open tab / Playing** states and a "Still open" card when you've parked players in the background. Before anything is connected, Home shows the full catalogue so you can pick a service to sign in to. Searching (Ctrl + K or `/`) always looks across every service.
+- **Manage your Home** — the **Manage** button next to the filter chips opens the subscription manager: remove a signed-in service from Home (it's hidden across Home, Continue, Discover and the sidebar, but stays signed in), add a hidden one back, or pick **Sign in** on a new service. The moment a login completes, the service joins Home automatically. **+ Add service** adds a custom service.
+- **Connected services** — after a successful login (detected automatically, or confirmed with **I'm signed in** in the player bar) the service is saved in `config.signed_in`.
+- **Continue** — lists only connected services, one resume card each, newest first, plus a featured card. Each card carries the video name and artwork captured from the player, and **Resume** reopens the exact page you were last on.
+- **Discover** — asks TMDB only for the services you're connected to, so every row is something you can actually watch. Connecting another service adds its row; removing or resetting one removes it.
+- **Settings → Connected services** — shows every connected service with a per-service **Reset sign-in** action.
 
-- Each service keeps your exact place on its servers.
-- StreamHub's **Continue** page keeps one **Resume on …** card per service, sorted by last used, so you jump back in one click and continue from that service's own Continue Watching row.
-- After a reboot or a power-off, the last service is remembered and the **Pick up where you left off** card is waiting on Home.
+### How Continue gets the video name and artwork
 
-Opening another service **parks** (closes) the previous player; it does not keep several DRM players paused in the background. Keeping them all open would multiply memory use — the opposite of staying light.
+Netflix, Prime Video, Disney+ and the rest keep your exact episode, timestamp and watch history inside your account, and DRM-protected video frames come out black in any screen capture. So StreamHub uses the same **Media Session** metadata a browser uses for its media controls:
+
+- A small script injected into each player page reads `navigator.mediaSession.metadata` (title, artist, album, artwork URLs) and the page title, and pauses/resumes `<video>` playback when you switch tabs. It posts that JSON to the native side over WebView2's web message channel (remote pages get **no Tauri IPC access**).
+- The Rust backend cleans the title (drops "Prime Video: ", "Watch … | Netflix Official Site", landing-page slogans, etc.), downloads the artwork URL directly over HTTPS into `%LOCALAPPDATA%\StreamHub\thumbnails\<service>.jpg`, and remembers the last non-login page URL for Resume.
+- Netflix and Prime Video don't expose the *timestamp* to other apps, so Resume reopens the title page and the service's own player continues from your saved spot. If a provider ever stops exposing Media Session metadata, StreamHub falls back to the cleaned page title and the service's brand artwork.
+
+### Upgrading from 0.1.x
+
+0.1.x opened services in separate Edge windows, which used a different cookie jar. Those old sign-ins do not transfer into the embedded player, so you'll sign in **once** in the new in-app player; after that, StreamHub keeps your session and won't ask again. (The old Edge profiles are still used by the optional pop-out fallback.)
 
 ---
 
 ## Screenshots
 
-Real screenshots of the running Windows app (`node scripts/screenshots.mjs` regenerates them):
+Real screenshots of the running Windows app (`node scripts/screenshots.mjs` regenerates them; screenshots use a demo config with placeholder artwork):
 
-| Home — a stream running | Continue across services |
+| Home — subscription-first | Continue — video names + artwork |
 |---|---|
-| ![Home with Netflix playing](docs/screenshots/home-running.png) | ![Continue page](docs/screenshots/continue.png) |
+| ![Home](docs/screenshots/home.png) | ![Continue page](docs/screenshots/continue.png) |
 
-| Discover | Settings |
+| Instant player tabs — Apple TV+ + YouTube | Service switcher built into the tab strip |
 |---|---|
-| ![Discover setup](docs/screenshots/discover.png) | ![Settings](docs/screenshots/settings.png) |
+| ![Player tabs](docs/screenshots/player-tabs.png) | ![Service switcher](docs/screenshots/player-picker.png) |
 
-| First-run guide | Storage, updates & about |
+| In-app player — official Apple TV+ page | Manage subscriptions |
 |---|---|
-| ![Onboarding](docs/screenshots/onboarding.png) | ![Settings storage and updates](docs/screenshots/settings-storage.png) |
+| ![Embedded player](docs/screenshots/player.png) | ![Manage Home](docs/screenshots/manage.png) |
+
+| Discover | Connected services in Settings |
+|---|---|
+| ![Discover setup](docs/screenshots/discover.png) | ![Connected services](docs/screenshots/settings-connected.png) |
+
+| Settings | First-run guide |
+|---|---|
+| ![Settings](docs/screenshots/settings.png) | ![Onboarding](docs/screenshots/onboarding.png) |
 
 ---
 
 ## Install
 
-1. Download **`StreamHub_0.1.1_windows_x64.zip`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) (or the direct asset: `releases/latest/download/StreamHub_0.1.1_windows_x64.zip`).
-2. Extract the zip into any folder you like, for example `C:\Users\<you>\Apps\StreamHub\`. It contains two files that must stay together:
+1. Download **`StreamHub_0.2.0_windows_x64.zip`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) (asset: `releases/latest/download/StreamHub_0.2.0_windows_x64.zip`).
+2. Extract the zip into any writable folder, for example `C:\Users\<you>\Apps\StreamHub\`. It contains two files that must stay together:
    - `StreamHub.exe` — the app
-   - `WebView2Loader.dll` — Microsoft's WebView2 loader, required on the GNU-toolchain build
-3. Run `StreamHub.exe`. It's portable — no installer, no admin rights.
-4. First launch shows a short guide. Pick a service; its official sign-in page opens in a clean window. Sign in there as usual.
+   - `WebView2Loader.dll` — Microsoft's WebView2 loader, required by the GNU-toolchain build
+3. Run `StreamHub.exe`. Portable — no installer, no admin rights.
+4. Pick a service on Home. Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
-**Requirements:** Windows 10 or 11 (x64), Microsoft Edge (recommended) or Google Chrome / Brave installed, and internet access. The WebView2 *runtime* is required for the hub UI; it ships with Windows 11 and with current Edge installs.
+**Requirements:** Windows 10 or 11 (x64), the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and with current Edge installs), and internet access. For the optional pop-out fallback, Microsoft Edge (recommended), Google Chrome or Brave is also used.
 
-> **Updating:** keep the folder somewhere you can write to, such as your user folder, and keep `StreamHub.exe` and `WebView2Loader.dll` together. The in-app updater downloads the new exe and loader DLL, waits for StreamHub to exit, replaces both files and relaunches. If you move the folder later, just run `StreamHub.exe` again.
+> **Updating:** keep both files together in a writable folder. The updater downloads the new exe and `WebView2Loader.dll`, waits for StreamHub to exit, replaces both and relaunches. Your settings and signed-in profiles are untouched.
 
 ---
 
 ## Using StreamHub
 
+### In-app player and tabs
+
+When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab strip above the official site, inside the same window:
+
+| Control | What it does |
+|---|---|
+| **← StreamHub** | Parks the player and returns to the hub. Every open tab stays loaded (paused, off-screen), so the Home card shows **Back to …** and picking it up again is instant |
+| **Tabs** | One tab per open service, with its logo, the current video name and the service name. Click to switch instantly; **×** closes that tab and frees its WebView2 |
+| **+ Open service** | Switches the tab strip into a search-and-pick row: connected services first, open tabs marked green, connected ones gold. Pick one to switch instantly or start a new tab. **Esc** returns to tabs. Mouse wheel scrolls long tab rows |
+| **Connected / I'm signed in** | Automatic login status for the active tab; click **I'm signed in** if an unusual popup/QR/modal sign-in wasn't detected automatically |
+| **Memory pill** | Live private memory for StreamHub + all embedded players |
+| **↗ Pop-out** | Troubleshooting fallback: opens the active service in a separate Edge/Chrome app window. Pop-out uses its own profile folder, separate from the in-app player profile |
+| Window controls | Minimize, maximize/restore, close. Closing StreamHub closes every open tab too |
+| Dragging | Drag the empty middle of the top bar to move the window; double-click to maximize |
+
+- **Instant switching:** each open service gets its own native child WebView2 (`player-<service>`). Only the active tab is on-screen; the rest stay loaded and paused off-screen so their place, page state and form input survive. Switching pauses the old tab and reveals the new one — no reload, typically 40–50 ms. A tab that is starting for the first time shows an **Opening…** chip in the strip.
+- **Up to six tabs:** opening a seventh closes the least recently used inactive tab (its page and sign-in are remembered). Close tabs with **×** whenever you want the memory back; parked tabs stay ready across the hub views.
+- **Pausing:** the injected page script pauses `<video>`/`<audio>` when a tab is hidden and resumes playback when you come back, so two services never play over each other.
+- **Login detection:** StreamHub polls the player's URL route and the *names* of cookies in that service's own profile (never passwords, values or page content) every 300 ms. Strong service cookies mark a service connected: Netflix `NetflixId`/`SecureNetflixId`, Prime Video regional tokens (`at-main`, `at-main-av`, `at-acbin`, `sess-at-*`), Apple TV+ `myacinfo`/`dsid`, JioHotstar `userUP`/`sessionUserUP`, YouTube `SAPISID`/`__SECURE-3PAPISID`/`LOGIN_INFO`, Crunchyroll `etp_rt`. Services with generic session cookies are marked after visiting a login route and then several clean polls away from it. Landing on a login/2FA/OTP route removes a premature Connected mark and clears sign-in-screen titles.
+- **Persistence:** sessions live in `%LOCALAPPDATA%\StreamHub\embedded\<service>\`. Reopening or restarting StreamHub loads the saved session and reopens the last page — no login prompt again unless the provider expires it or you reset it.
+- **Reset:** card menu ⋯ → **Reset sign-in…**, or Settings → Connected services → **Reset sign-in**. This closes that service's tab, deletes its embedded profile and removes it from connected services. **Reset all sign-ins** clears every embedded and pop-out profile plus saved titles and thumbnails.
+
 ### Home
-- **Service cards** show whether a service is ready, or playing right now.
-- **Sign in / Open / Resume** — first click opens the official site for sign-in; later clicks resume the saved session.
-- **Star** pins a service to the top. **⋯** opens pin, open-in-default-browser, reset sign-in and (for custom services) remove.
-- **+ Add service** — add up to 24 custom services by name and website address. New custom services are pinned automatically and opened once so you can sign in.
-- **Ctrl + K** or **/** focuses search.
-- Hovering a playing service, or using **Park player**, closes its window. Progress stays saved with the service.
+- **Your subscriptions** by default once anything is connected (the full catalogue shows before the first sign-in); **Ready**, **Open tab** and **Playing** chips; **Switch** for parked tabs.
+- **Manage** opens the subscription manager: **On your Home** (Remove), **Hidden from Home** (Add), and **Add a subscription** (Sign in for any service you haven't connected yet). Removing never cancels a subscription or deletes your sign-in; signing in to a service always brings it back to Home.
+- **Still open** card when tabs are parked in the background, with one-click chips for each open player and **Close all tabs**.
+- **Star** pins to the top; **⋯** offers pin, open in default browser, reset sign-in, remove from Home and (for custom services) remove service.
+- **+ Add service** adds a custom service (up to 24) by name and website; it opens inside StreamHub like the built-ins and is pinned automatically.
+- **Ctrl + K** or **/** focuses search; search covers all services, even those not on Home.
 
 ### Continue
-- Featured card for the most recently used (or currently open) service.
-- **Also ready** list for every other service you've opened, newest first.
-- The page includes a short note explaining why individual episode titles can't be listed here.
+- Featured connected service (most recently used) plus **Also ready** for the rest; each card shows the video name and artwork captured from the player, and **Back to** when the service is open in a tab.
+- Empty until at least one service is connected.
 
 ### Discover
-- Pick your region, then browse horizontally scrolling rows of popular films and series per service — one page, no tab hopping.
-- Filter by **All / Movies / TV**, refresh on demand (cached for 6 hours), and open a title's details.
-- **Search on Netflix** (or Search on Prime Video, Disney+, Apple TV+, Hulu, Crunchyroll, YouTube) opens the service's own search for that title; for services without a public search URL pattern the button opens the service home.
-- **Watch trailer** opens a YouTube search in your default browser.
-
-**Connect TMDB (free, one time):**
-1. Create an account at [themoviedb.org/signup](https://www.themoviedb.org/signup).
-2. Open [API settings](https://www.themoviedb.org/settings/api) and request a **Developer API key (v3 auth)**. A v4 read access token also works.
-3. Paste it into Discover or Settings → Discover.
-
-The key is stored only in `%APPDATA%\StreamHub\config.json` and sent only to `api.themoviedb.org`. This product uses the TMDB API but is not endorsed or certified by TMDB.
+- Only rows for **connected built-in services** available in your region.
+- Region selector, **All / Movies / TV** filter, 6-hour cache, refresh, detail dialog with synopsis, rating, trailer search and "Search on …" that opens the service's on-site search in the in-app player.
+- Needs a free TMDB API key (v3 key or v4 read access token): profile → [API settings](https://www.themoviedb.org/settings/api). Stored locally and sent only to `api.themoviedb.org`. This product uses the TMDB API but is not endorsed or certified by TMDB.
+- If no TMDB key is present, Discover shows a setup panel; once set but no service is connected, it asks you to connect one.
 
 ### Settings
-- **Playback:** park previous player, minimize while watching, launch players maximized, browser engine (Auto / Edge / Chrome / Brave).
+- **Playback:** close pop-out players when opening another, minimize for pop-outs, maximize pop-outs, pop-out engine.
+- **Connected services:** list with per-service **Reset sign-in**.
 - **Discover:** TMDB key (show/hide, save, remove).
-- **Storage & sessions:** open the profiles folder, reset all sign-ins.
-- **Updates:** current version, automatic daily check toggle, manual **Check for updates**, release notes, skip version, update & restart.
-- **About:** short disclaimer, [Buy me a coffee](https://buymeacoffee.com/issac_john) and source link.
-
-### Keyboard & window
-- `Ctrl + K` / `/` — search services
-- `Esc` — close popover / modal, clear search
-- Double-click the top bar — maximize / restore
-- Window controls: minimize, maximize/restore, close (asks before closing while a player is open)
+- **Storage & sessions:** open profile folder, reset all sign-ins.
+- **Updates:** current version, auto-check toggle, manual check, release notes, skip version, update & restart.
+- **About:** disclaimer, [Buy me a coffee](https://buymeacoffee.com/issac_john), source link.
 
 ---
 
 ## How it works
 
 ```
-┌──────────────────────────── StreamHub.exe (Rust) ────────────────────────────┐
-│  Tauri backend (Rust)                    WebView2 UI (HTML/CSS/vanilla JS)   │
-│  • config + update logic                 • Home / Continue / Discover /      │
-│  • spawns browser app windows              Settings views                    │
-│  • watches player processes              • polls get_state every 1.5 s       │
-│  • process-tree memory accounting        • never handles provider passwords  │
-└───────────────┬──────────────────────────────────────────────────────────────┘
-                │ spawns one per active service (auto-parks the previous)
+┌──────────────────────────── StreamHub.exe (Rust + Tauri) ─────────────────────────────┐
+│  Rust backend                                              Main WebView2 (UI)          │
+│  • config, signed_in, last_urls/titles/artwork             Home / Continue / Discover  │
+│  • child WebView2 per open tab: "player-<service>"        Settings / player bar / tabs │
+│  • per-service persistent WebView2 data directories        polls get_state every 1.5 s │
+│  • login watcher: URL route + cookie names only                                         │
+│  • Media Session metadata → title + artwork download                                    │
+│  • process-tree memory accounting                                                       │
+└───────────────┬─────────────────────────────────────────────────────────────────────────┘
+                │ Window::add_child(WebviewBuilder::new("player-<service>", official_url)
+                │                   .data_directory(service_dir).initialization_script(...))
                 ▼
-   msedge.exe --app=https://www.netflix.com/browse
-             --user-data-dir=%LOCALAPPDATA%\StreamHub\profiles\edge\netflix
-             --no-first-run --disable-background-mode --disable-sync --disable-extensions …
+   Embedded WebView2 tabs (inside the same window, below the 52 + 44 px chrome)
+   ├─ Active tab on-screen; idle tabs keep the same size off-screen, paused
+   ├─ Netflix / Prime Video / Disney+ / HBO Max / Apple TV+ / … official sites
+   ├─ Widevine CENC + CBCS available (verified with EME on WebView2 160)
+   ├─ Injected script: Media Session metadata + pause/resume on tab switch
+   └─ os-level isolated profile per service: %LOCALAPPDATA%\StreamHub\embedded\<service>\
 ```
 
-- **Browser engine:** each service runs the provider's official site in Edge/Chrome/Brave `--app` mode. That gives a clean window with no address bar and keeps the browser's real DRM stack (PlayReady/Widevine on Windows) intact — playing video in an embedded WebView2 would not be reliable across services.
-- **Isolation:** every service gets its own profile directory under `%LOCALAPPDATA%\StreamHub\profiles\<engine>\<service>\`. Cookies never mix; resetting one service deletes just that folder.
-- **Parking:** opening another service removes its running entry and sends `WM_CLOSE` to the old player's top-level windows, waiting up to 2.8 s before force-terminating the process tree. The old profile's sign-in is untouched.
-- **Auto-return:** a monitor thread per player waits on the browser process. When you close the player window yourself, StreamHub un-minimizes and focuses the hub automatically.
-- **Memory accounting:** the "Live footprint" card sums private committed memory (`PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`) across each process tree, then subtracts player trees from the hub's tree (players are spawned as children of StreamHub). Working set can be lower when Windows trims minimized apps; private commit is the conservative number.
-- **UI memory tuning:** the hub WebView2 runs with `--disable-gpu --js-flags=--max-old-space-size=64` plus trimmed Edge UI features. On the test machine that cut the hub's private memory from ~220–290 MB to **~130–150 MB on a fresh launch**. After opening and switching between several services in one session, WebView2's renderer caches can grow to **~210–230 MB** (the screenshots show the real measured values). The Rust process itself is only a few MB; almost all of the hub footprint is the system WebView2 runtime.
-- **Updater:** checks `https://api.github.com/repos/issacjohn/streamhub/releases/latest`; compares semantic versions; downloads the Windows x64 exe asset and the `WebView2Loader.dll` asset; writes a small PowerShell swap/relaunch helper to `%LOCALAPPDATA%\StreamHub\updates\`; exits; the helper waits for StreamHub to exit, replaces both files next to the running exe and relaunches it.
-- **Why two files:** on the GNU Rust toolchain, `webview2-com-sys` links `WebView2Loader.dll` dynamically (MSVC builds link it statically). The build script copies the DLL from Cargo's release output next to the exe and zips both for manual downloads. That keeps the GNU build reliable without a Visual Studio install; the exe itself is ~8.8 MB.
+- **Why embedded WebView2 works:** our EME probe in StreamHub's WebView2 (runtime 160.0.4443.35) returned `OK` for Widevine CENC and CBCS. Tauri's multi-webview support (`unstable` feature) lets us place native child WebView2s directly under our own top bar, in the same window, from Rust.
+- **Tabs:** `PlayerDeck` in `main.rs` tracks open tabs, the active service and a memory baseline. Each tab is a child WebView2 with its own label and data directory. `launch_embedded_inner` activates an existing tab instead of reloading; `switch_player` swaps positions and pauses/resumes; `park_players` hides all tabs (the hub shows a "Still open" card); `close_player_tab` destroys one tab and promotes the most recently used remaining tab; the six-tab cap evicts the LRU inactive tab first.
+- **Login watcher (`src/auth.rs`):** a thread per open tab polls `webview.url()` and `webview.cookies()` every 300 ms, even while the tab is in the background. It converts cookies to lowercase names only and applies per-service rules. Strong auth cookies mark directly; generic session cookies require having visited a login route and left it, with four consecutive clean polls. The player bar also exposes a manual **I'm signed in** button calling `mark_signed_in`.
+- **Media Session capture (`PLAYER_INIT_SCRIPT` + `win::attach_player_message_handler`):** an initialization script polls `navigator.mediaSession.metadata`, document title and share image every 700 ms and posts `SHMETA:{json}` over WebView2's web message channel (`window.chrome.webview.postMessage`). Rust listens with `ICoreWebView2::add_WebMessageReceived` (the remote page never gets Tauri IPC/ACL access), cleans the title, validates the artwork URL (HTTPS on a public domain, no local hosts/IPs, max 6 MB), downloads it with `curl.exe` in a background thread and stores it as `%LOCALAPPDATA%\StreamHub\thumbnails\<service>.jpg`. `get_thumbnail` sniffs the real image type (JPEG/PNG/WebP/GIF/BMP) and returns a data URL; the UI caches by file mtime. Screenshots that old builds took from the framebuffer are removed on startup because DRM surfaces came out black.
+- **Memory accounting:** private committed memory (`PrivateMemoryCountersEx.PrivateUsage`) summed across the app's process tree. External pop-out players are subtracted, then the embedded tab growth since the first tab opened is split evenly across open tabs; hub memory is the remainder.
+- **Pop-out fallback:** Edge/Chrome `--app` mode with a separate `profiles\<engine>\<service>` directory and the existing process-tree stop/focus helpers.
+- **Updates:** checks GitHub Releases, verifies semantic version, downloads the Windows x64 exe **and** `WebView2Loader.dll`, writes a PowerShell swap/relaunch helper, exits, replaces both files and relaunches.
 
-### Resource reality check
+### Resource reality check (measured on the test PC)
 
-Measured on the test PC (Windows 11, Edge 160):
+| State | StreamHub (private memory) |
+|---|---|
+| Just launched, hub only | ~130–170 MB |
+| Simple embedded page (test login page, 1 tab) | ~330–390 MB total (tab adds ~160–190 MB) |
+| Apple TV+ official landing page embedded | ~830–970 MB total (that tab adds ~470–730 MB) |
+| Two tabs (Apple TV+ + YouTube logged-out) | ~1.35 GB total |
 
-| State | StreamHub hub (private) | Active player (official site in Edge) |
-|---|---|---|
-| Just launched, nothing open | ~130–150 MB | — |
-| After switching between several services | ~210–230 MB | — |
-| Netflix open on its sign-in page | ~210 MB | ~300–380 MB |
-| Prime Video home page | ~140–150 MB | ~800–950 MB |
-
-The hub is the smaller half once a player is running. Its footprint is mostly the system WebView2 runtime, and it stays roughly flat while you watch. The player's footprint is the official site's own memory in Edge — StreamHub cannot shrink Netflix's or Prime Video's web app, and keeping several services loaded would only make it larger. That is why StreamHub parks the previous player and only ever keeps one active.
+The hub is small; the official streaming pages inside the embedded tabs are the big part, and StreamHub can't shrink Netflix's or Apple TV+'s web app. Each open tab keeps its own WebView2 environment so sessions stay isolated and switching is instant — that's the deal. Parked tabs are paused off-screen, and closing a tab (×) frees its memory right away; the strip is capped at six tabs.
 
 ---
 
 ## Privacy & security
 
-- Passwords are typed **only on the provider's official page** inside the browser profile StreamHub launches. StreamHub has no login forms and never reads browser cookies or page contents.
-- No analytics, no telemetry, no ads, no network calls except: GitHub Releases (update checks), TMDB (only when you add a key and open Discover), and the streaming sites you open.
-- Config lives at `%APPDATA%\StreamHub\config.json`; browser profiles and caches at `%LOCALAPPDATA%\StreamHub\`; downloaded updates at `%LOCALAPPDATA%\StreamHub\updates\`.
-- The updater downloads the exe over HTTPS from the GitHub Releases API for this repo. It does not run arbitrary scripts from the internet.
+- Passwords are entered **only inside the embedded official page**, which StreamHub loads from the provider's own domain. StreamHub has no login forms and never reads passwords, cookie values or page content bodies.
+- Login detection uses only the current URL route and lowercase cookie **names** from the service's own profile.
+- The player's injected script reads only the page title and Media Session metadata (title, artist, album, artwork URLs), responds to hub-controlled pause/resume on tab switch, and posts that JSON to the native side. Remote pages have **no** Tauri IPC/ACL access; artwork is downloaded directly over HTTPS without cookies.
+- No analytics, telemetry, ads or background services. Network calls: GitHub Releases (updates), TMDB (only after you add a key and open Discover), artwork CDN URLs supplied by the page's Media Session metadata, and the sites you open inside the player.
+- Config: `%APPDATA%\StreamHub\config.json`. Player profiles: `%LOCALAPPDATA%\StreamHub\embedded\<service>\`. Thumbnails: `%LOCALAPPDATA%\StreamHub\thumbnails\`. Pop-out profiles: `%LOCALAPPDATA%\StreamHub\profiles\<engine>\<service>\`. Updates: `%LOCALAPPDATA%\StreamHub\updates\`.
 
 ---
 
@@ -166,73 +203,77 @@ The hub is the smaller half once a player is running. Its footprint is mostly th
 
 **Prerequisites**
 
-- Rust (stable) with the Windows target — this project was built with `rustc 1.100` on `x86_64-pc-windows-gnu`.
-- On the GNU toolchain, `dlltool`/`windres`/MinGW binutils are needed. Install **WinLibs (POSIX threads, UCRT)** via `winget install BrechtSanders.WinLibs.POSIX.UCRT` (the build script picks it up automatically), or use the MSVC toolchain instead.
-- Node.js is only needed to run `scripts/screenshots.mjs`.
-- No Node build step: the UI is plain HTML/CSS/JS bundled by Tauri.
+- Rust stable with the Windows target (built here with `rustc 1.100`, `x86_64-pc-windows-gnu`).
+- GNU toolchain needs `dlltool`/`windres`/MinGW binutils: `winget install BrechtSanders.WinLibs.POSIX.UCRT` (the build script finds it), or use MSVC.
+- Node.js 22+ only for `scripts/screenshots.mjs`.
+- No frontend build step; UI is plain HTML/CSS/JS embedded by Tauri. Typography uses **Inter** everywhere (tight-tracked headings, Apple TV-style clean sans); Apple's SF Pro is not licensed for third-party redistribution.
 
 ```powershell
-# Release build → dist\StreamHub.exe, dist\WebView2Loader.dll and dist\StreamHub_<version>_windows_x64.zip
+# Release build → dist\StreamHub.exe, dist\WebView2Loader.dll, dist\StreamHub_<version>_windows_x64.zip
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
-# Run the debug build while developing
+# Debug build while developing
 $env:CARGO_TARGET_DIR = "$env:USERPROFILE\streamhub-target"
 cargo build --manifest-path .\src-tauri\Cargo.toml
 
-# Regenerate icons (Python + Pillow + numpy)
-python .\scripts\gen_icon.py
+# Unit tests (login-detection rules)
+cargo test --manifest-path .\src-tauri\Cargo.toml
 
-# Regenerate docs screenshots from the running app (Node 22+)
+# Regenerate icons (Python + Pillow + numpy) / docs screenshots (Node 22+)
+python .\scripts\gen_icon.py
 node .\scripts\screenshots.mjs
 ```
 
-`scripts/build.ps1` sets `CARGO_TARGET_DIR` to `%USERPROFILE%\streamhub-target` by default so the build path has no spaces (GNU `windres` breaks on spaces in `OUT_DIR`). Override with `STREAMHUB_TARGET_DIR` if needed.
+`CARGO_TARGET_DIR` defaults to `%USERPROFILE%\streamhub-target` inside `scripts/build.ps1` so GNU `windres` doesn't see spaces in `OUT_DIR`.
+
+To run the screenshot script without touching your real StreamHub data, point `APPDATA` and `LOCALAPPDATA` at a scratch folder first; it backs up and restores whatever data directory it is given.
 
 ### Project layout
 
 ```
 streamhub/
-├─ ui/                       HTML/CSS/vanilla JS UI + bundled fonts + brand.svg
+├─ ui/                       HTML/CSS/vanilla JS UI, bundled fonts, brand.svg
 ├─ src-tauri/
-│  ├─ src/main.rs            app state, commands, player lifecycle, config, updates
-│  ├─ src/services.rs        built-in services, search URL templates, TMDB matching
-│  ├─ src/win.rs             Win32 process-tree memory, graceful stop, focus, shell
-│  ├─ src/net.rs             curl-based HTTPS helpers
-│  ├─ src/discover.rs        TMDB provider matching + per-service rows + cache
-│  ├─ src/updater.rs         GitHub Release check + swap/relaunch helper
-│  ├─ capabilities/          Tauri window permissions
-│  ├─ icons/                 generated clean structured icon set
+│  ├─ src/main.rs            state, commands, tab deck, metadata capture, memory, config
+│  ├─ src/auth.rs            login-route + cookie-name rules for sign-in detection (with tests)
+│  ├─ src/services.rs        built-in services, search URL templates, TMDB provider matching
+│  ├─ src/win.rs             Win32 process-tree memory, focus/stop helpers, shell, locale, web message handler
+│  ├─ src/net.rs             curl-based HTTPS helpers (updates, TMDB, artwork download)
+│  ├─ src/discover.rs        TMDB rows for connected services + per-connection cache
+│  ├─ src/updater.rs         GitHub Release check + exe/DLL swap & relaunch helper
+│  ├─ capabilities/          Tauri permissions (main window only)
+│  ├─ icons/                 clean structured grid icon set
 │  └─ tauri.conf.json
-├─ scripts/
-│  ├─ build.ps1              release build → dist/StreamHub.exe
-│  ├─ gen_icon.py            icon + brand.svg generator
-│  └─ screenshots.mjs        real-app screenshot automation (CDP)
+├─ scripts/build.ps1         release build + zip
+├─ scripts/gen_icon.py       icon + brand.svg generator
+├─ scripts/screenshots.mjs   real-app screenshots (CDP + client window capture)
 ├─ docs/screenshots/         committed screenshots used in this README
-└─ design-system/            UI UX Pro Max design notes
+└─ design-system/            UI UX Pro Max notes
 ```
 
 ---
 
 ## Releasing & updates
 
-1. Bump `version` in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-2. Run `scripts/build.ps1`. It produces `dist\StreamHub.exe`, `dist\WebView2Loader.dll` and `dist\StreamHub_<version>_windows_x64.zip`.
-3. Copy the exe to `StreamHub_<version>_windows_x64.exe` (and the built `WebView2Loader.dll` unchanged), and attach both plus `StreamHub_<version>_windows_x64.zip` to a GitHub Release tagged `v<version>`, with release notes in the body. The updater looks for the exe asset and the `WebView2Loader.dll` asset by name.
-4. Existing installs see the new version on their next daily check or via **Settings → Check for updates**. The release body is shown in the update dialog.
-
-The current app checks the latest release of `issacjohn/streamhub`; if no release exists yet, it reports that you're up to date.
+1. Bump the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+2. Run `scripts/build.ps1`.
+3. Upload three assets to a GitHub Release tagged `v<version>`: `StreamHub_<version>_windows_x64.exe` (copy of `dist\StreamHub.exe`), `WebView2Loader.dll`, and `StreamHub_<version>_windows_x64.zip` (manual download). Put release notes in the body.
+4. Existing installs see the release on the next daily check or **Settings → Check for updates**. The updater expects both the exe and `WebView2Loader.dll` assets; release notes appear in the update dialog.
 
 ---
 
 ## Known limits
 
-- **Windows first.** The backend's process/window helpers use Win32 APIs; a macOS port (different helpers + WKWebView UI) is planned, not done.
-- **No unified episode-level watch history.** Providers don't expose it; see the Continue section above.
-- **No in-app player, no multiple paused players.** Deliberate: it keeps the app working with real provider DRM and avoids multiplying memory use.
-- **Discover needs your own TMDB key** and only covers the built-in services available in the selected region. Search URL patterns are public on-site searches; if a provider changes its URL scheme, the button falls back gracefully to the service home in a future update.
-- **Custom services** are plain website shortcuts; they don't get Discover rows or on-site search patterns.
-- **GNU linker warning:** building with the GNU toolchain on Windows emits a harmless `.rsrc merge failure: multiple non-default manifests` linker warning; the exe embeds its resources and runs. MSVC builds avoid it.
-- Auto-update replaces the portable exe and `WebView2Loader.dll` in place, so StreamHub should live in a user-writable folder (not `Program Files`) and both files must stay together.
+- **Windows first.** Win32 helpers and WebView2 embedding are Windows-specific; macOS is not implemented yet.
+- **Memory scales with open tabs.** Each open tab is its own WebView2 environment (~160 MB for a simple page, ~470–730 MB for a heavy streaming home page). Parked tabs are paused and capped at six; close tabs you're done with to get the memory back.
+- **One login jar.** Sign-ins from the old 0.1.x separate Edge windows don't carry into the embedded WebView2 profiles; sign in once in the new player.
+- **Login detection is best-effort.** Auto-detection uses cookie names and route transitions; popup/QR/modal logins may need the one-click **I'm signed in** confirmation in the player bar. Either way the session itself persists.
+- **Names/artwork depend on Media Session.** Video names and covers come from what the provider's page exposes to browser media controls (Netflix, Prime Video, YouTube and Apple TV+ do). Providers never expose your exact timestamp, so Resume reopens the title page and the service continues from its own saved spot.
+- **Playback depends on the provider's website** working inside WebView2. EME reports Widevine support here; if a provider blocks or changes its embedded flow, use the pop-out fallback or open in your default browser.
+- **Discover requires a TMDB key** and only covers connected built-in services available in the selected region.
+- **Custom services** have generic login detection (login route + auth-like cookie names) plus the manual confirm button; they don't get Discover rows.
+- **GNU linker warning:** `.rsrc merge failure: multiple non-default manifests` is harmless on the GNU build; the exe embeds resources and runs.
+- Auto-update replaces both files in place; keep StreamHub in a user-writable folder with `StreamHub.exe` and `WebView2Loader.dll` together.
 
 ---
 
@@ -240,4 +281,4 @@ The current app checks the latest release of `issacjohn/streamhub`; if no releas
 
 If StreamHub makes your evenings a little calmer: [**Buy me a coffee**](https://buymeacoffee.com/issac_john) ☕
 
-Third-party notices (fonts, TMDB, trademark note) are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Licensed under the [MIT License](LICENSE).
+Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). MIT licensed — see [LICENSE](LICENSE).

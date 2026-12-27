@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod auth;
 mod discover;
 mod net;
 mod services;
@@ -15,14 +16,155 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewBuilder, WebviewUrl,
+    WindowEvent,
+};
 use updater::ReleaseInfo;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const UPDATE_REPO: &str = "issacjohn/streamhub";
+const PLAYER_BAR_HEIGHT: f64 = 52.0;
+const PLAYER_TABS_HEIGHT: f64 = 44.0;
+const PLAYER_CHROME_HEIGHT: f64 = PLAYER_BAR_HEIGHT + PLAYER_TABS_HEIGHT;
+const MAX_PLAYER_TABS: usize = 6;
 const DISCOVER_TTL_SECS: u64 = 6 * 3600;
 const AUTO_UPDATE_INTERVAL_SECS: u64 = 24 * 3600;
 const BROWSER_KEYS: &[&str] = &["edge", "chrome", "brave"];
+
+/// Injected into every embedded player page. It pauses/resumes media when tabs
+/// are switched and reports Media Session metadata (title + official artwork)
+/// to the native side over WebView2's web message channel, so Continue can show
+/// the real video name and cover even for DRM-protected streams whose frames
+/// can't be screen-captured.
+const PLAYER_INIT_SCRIPT: &str = r#"
+(function () {
+  if (window.__streamhubInjected) return;
+  window.__streamhubInjected = true;
+  var lastSig = "";
+  var wasPlaying = false;
+  window.__shActive = true;
+
+  window.__shHide = function () {
+    try {
+      window.__shActive = false;
+      wasPlaying = false;
+      var nodes = document.querySelectorAll("video, audio");
+      for (var i = 0; i < nodes.length; i++) {
+        var m = nodes[i];
+        if (!m.paused && !m.ended) {
+          wasPlaying = true;
+          try { m.pause(); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+  };
+
+  window.__shShow = function () {
+    try {
+      window.__shActive = true;
+      if (!wasPlaying) return;
+      wasPlaying = false;
+      var nodes = document.querySelectorAll("video");
+      for (var i = 0; i < nodes.length; i++) {
+        var m = nodes[i];
+        if (m.paused && !m.ended) {
+          var p = m.play();
+          if (p && p.catch) p.catch(function () {});
+        }
+      }
+    } catch (e) {}
+  };
+
+  function pickArtwork(list) {
+    if (!list || typeof list.length !== "number") return "";
+    var best = "", bestScore = -1;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || typeof item.src !== "string") continue;
+      var src = item.src;
+      if (src.indexOf("https://") !== 0) continue;
+      var score = 0;
+      var m = /(\d+)\s*x\s*(\d+)/i.exec(item.sizes || "");
+      if (m) {
+        var w = parseInt(m[1], 10), h = parseInt(m[2], 10);
+        score = w * h;
+        // Prefer landscape stills over square/portrait covers when both exist.
+        if (w > h) score *= 2;
+      }
+      if (score > bestScore) { best = src; bestScore = score; }
+    }
+    return best;
+  }
+
+  function ogImage() {
+    try {
+      var meta = document.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"]');
+      if (meta && meta.content && meta.content.indexOf("https://") === 0) return meta.content;
+      var link = document.querySelector('link[rel="image_src"]');
+      if (link && link.href && link.href.indexOf("https://") === 0) return link.href;
+    } catch (e) {}
+    return "";
+  }
+
+  function snapshot() {
+    var t = "", ar = "", al = "", a = "";
+    try {
+      var md = navigator.mediaSession && navigator.mediaSession.metadata;
+      if (md) {
+        t = typeof md.title === "string" ? md.title : "";
+        ar = typeof md.artist === "string" ? md.artist : "";
+        al = typeof md.album === "string" ? md.album : "";
+        a = pickArtwork(md.artwork);
+      }
+    } catch (e) {}
+    var p = "";
+    try { p = document.title || ""; } catch (e) {}
+    var o = "";
+    if (!a && (t || p)) {
+      // Only fall back to the page's share image when it clearly belongs to a
+      // title context; generic brand art is rejected by the native side.
+      o = ogImage();
+    }
+    return { t: t, ar: ar, al: al, a: a, p: p, o: o, u: String(location.href || "") };
+  }
+
+  function send(force) {
+    try {
+      var meta = snapshot();
+      var sig = meta.t + "\n" + meta.ar + "\n" + meta.al + "\n" + meta.a + "\n" + meta.o + "\n" + meta.p;
+      if (!force && sig === lastSig) return;
+      lastSig = sig;
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage("SHMETA:" + JSON.stringify(meta));
+      }
+    } catch (e) {}
+  }
+
+  setInterval(function () {
+    // A background tab must never keep playing audio (for example if a site
+    // auto-starts the next episode while the tab is parked).
+    if (!window.__shActive) {
+      try {
+        var nodes = document.querySelectorAll("video, audio");
+        for (var i = 0; i < nodes.length; i++) {
+          var m = nodes[i];
+          if (!m.paused && !m.ended) {
+            wasPlaying = true;
+            try { m.pause(); } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    }
+    send(false);
+  }, 700);
+  if (document.readyState === "complete") setTimeout(function () { send(true); }, 250);
+  else window.addEventListener("load", function () { setTimeout(function () { send(true); }, 250); }, { once: true });
+})();
+"#;
+
+const PLAYER_PAUSE_JS: &str = "(function(){try{if(window.__shHide)window.__shHide();}catch(e){}})();";
+const PLAYER_RESUME_JS: &str = "(function(){try{if(window.__shShow)window.__shShow();}catch(e){}})();";
 
 // ---------------------------------------------------------------------------
 // Paths and small helpers
@@ -48,6 +190,10 @@ pub(crate) fn cache_dir() -> PathBuf {
 
 fn profiles_dir() -> PathBuf {
     local_dir().join("profiles")
+}
+
+fn thumbnails_dir() -> PathBuf {
+    local_dir().join("thumbnails")
 }
 
 pub(crate) fn updates_dir() -> PathBuf {
@@ -96,8 +242,13 @@ struct Config {
     tmdb_key: String,
     pinned: Vec<String>,
     custom: Vec<CustomService>,
+    hidden: Vec<String>,
+    signed_in: Vec<String>,
     setup_done: Vec<String>,
     last_used: BTreeMap<String, u64>,
+    last_urls: BTreeMap<String, String>,
+    last_titles: BTreeMap<String, String>,
+    last_artwork: BTreeMap<String, String>,
     last_played: Option<LastPlayed>,
     last_update_check: u64,
     skipped_version: String,
@@ -116,8 +267,13 @@ impl Default for Config {
             tmdb_key: String::new(),
             pinned: Vec::new(),
             custom: Vec::new(),
+            hidden: Vec::new(),
+            signed_in: Vec::new(),
             setup_done: Vec::new(),
             last_used: BTreeMap::new(),
+            last_urls: BTreeMap::new(),
+            last_titles: BTreeMap::new(),
+            last_artwork: BTreeMap::new(),
             last_played: None,
             last_update_check: 0,
             skipped_version: String::new(),
@@ -144,6 +300,37 @@ fn load_config() -> Config {
         cfg.browser = "auto".to_string();
     }
     cfg.tmdb_key = cfg.tmdb_key.trim().to_string();
+    // 0.1.x stored every opened service in `setup_done`. 0.2+ only counts
+    // services with a confirmed sign-in (`signed_in`), so `setup_done` is no
+    // longer copied across; it is kept as a legacy mirror and cleanup target.
+    for id in cfg.signed_in.clone() {
+        if !cfg.setup_done.contains(&id) {
+            cfg.setup_done.push(id);
+        }
+    }
+    // Clean up titles saved by older builds (landing-page slogans such as
+    // "Try Apple TV for Free…" or "Watch TV Shows…").
+    let stale: Vec<(String, String)> = cfg
+        .last_titles
+        .iter()
+        .filter_map(|(id, title)| {
+            let cleaned = clean_page_title(title, id);
+            if cleaned.is_empty() {
+                Some((id.clone(), String::new()))
+            } else if cleaned != *title {
+                Some((id.clone(), cleaned))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, cleaned) in stale {
+        if cleaned.is_empty() {
+            cfg.last_titles.remove(&id);
+        } else {
+            cfg.last_titles.insert(id, cleaned);
+        }
+    }
     cfg
 }
 
@@ -251,6 +438,7 @@ struct RunningInfo {
     started_at: u64,
     memory_mb: f64,
     browser_key: String,
+    last_active_at: u64,
 }
 
 #[derive(Clone)]
@@ -259,10 +447,31 @@ struct UpdateState {
     error: Option<String>,
 }
 
+/// One service loaded inside the StreamHub window. Idle tabs stay alive (moved
+/// off-screen and paused) so switching back to them is instant.
+#[derive(Clone, Debug)]
+struct PlayerTab {
+    service_id: String,
+    label: String,
+    last_active_at: u64,
+}
+
+#[derive(Default)]
+struct PlayerDeck {
+    tabs: Vec<PlayerTab>,
+    /// Service id of the visible tab, or `None` while the hub itself is shown.
+    active: Option<String>,
+    /// App memory when the first tab was opened; used to estimate player memory.
+    baseline_mb: f64,
+}
+
 #[derive(Clone)]
 struct AppState {
     config: Arc<Mutex<Config>>,
     running: Arc<Mutex<HashMap<String, RunningInfo>>>,
+    deck: Arc<Mutex<PlayerDeck>>,
+    /// Artwork URL currently being downloaded for a service.
+    artwork_pending: Arc<Mutex<HashMap<String, String>>>,
     update: Arc<Mutex<UpdateState>>,
     update_checking: Arc<AtomicBool>,
     allow_exit: Arc<AtomicBool>,
@@ -291,7 +500,9 @@ struct StatePayload {
     platform: String,
     config: Config,
     running: Vec<RunningInfo>,
+    active_player: Option<String>,
     hub_memory_mb: f64,
+    thumbnails: BTreeMap<String, u64>,
     browsers: Vec<BrowserInfo>,
     paths: PathsPayload,
     update: UpdateView,
@@ -308,27 +519,83 @@ fn build_payload(st: &AppState) -> StatePayload {
         .map(|r| r.version != config.skipped_version)
         .unwrap_or(false);
 
-    // Players are direct children of StreamHub (spawned Edge/Chrome processes),
-    // so the hub's raw process tree includes them. Subtract each player's tree
-    // to report the hub's own footprint only.
-    let players_tree_mb: f64 = running
-        .iter()
-        .map(|r| win::process_tree_memory_mb(r.pid))
-        .sum();
+    // Memory accounting:
+    // - Raw hub tree = StreamHub.exe + its WebView2 runtime, which hosts both
+    //   the hub UI and every embedded player tab.
+    // - External pop-out players are separate browser process trees spawned by
+    //   StreamHub, so their private memory is subtracted from the raw tree.
+    // - Embedded player tabs share the growth of the app tree since the first
+    //   tab was opened; it's split evenly across the open tabs for display.
     let hub_tree_mb = win::process_tree_memory_mb(std::process::id());
-    let hub_only_mb = (((hub_tree_mb - players_tree_mb).max(0.0)) * 10.0).round() / 10.0;
+    let mut external_total_mb = 0.0;
+    for r in running.iter_mut() {
+        if r.browser_key != "embedded" {
+            let mem = win::process_tree_memory_mb(r.pid);
+            if mem > 0.0 {
+                r.memory_mb = mem;
+            }
+            external_total_mb += r.memory_mb;
+        }
+    }
+    let deck = st.deck.lock().unwrap();
+    let tab_count = deck.tabs.len();
+    let embedded_total_mb = if tab_count > 0 {
+        ((hub_tree_mb - external_total_mb - deck.baseline_mb).max(0.0) * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let per_tab_mb = if tab_count > 0 {
+        ((embedded_total_mb / tab_count as f64) * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    for r in running.iter_mut() {
+        if r.browser_key == "embedded" {
+            r.memory_mb = per_tab_mb;
+            if let Some(tab) = deck.tabs.iter().find(|t| t.service_id == r.service_id) {
+                r.last_active_at = tab.last_active_at;
+            }
+        }
+    }
+    let hub_only_mb = (((hub_tree_mb - external_total_mb - embedded_total_mb).max(0.0)) * 10.0).round() / 10.0;
+    let active_player = deck.active.clone();
+    drop(deck);
+
+    // Thumbnail version map (service id -> file modified time in ms).
+    let mut thumbnails: BTreeMap<String, u64> = BTreeMap::new();
+    if let Ok(entries) = fs::read_dir(thumbnails_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            thumbnails.insert(stem.to_string(), modified);
+        }
+    }
 
     StatePayload {
         version: APP_VERSION.to_string(),
         platform: std::env::consts::OS.to_string(),
         config,
         running,
+        active_player,
         hub_memory_mb: hub_only_mb,
+        thumbnails,
         browsers: detect_browsers(),
         paths: PathsPayload {
             config_dir: config_dir().to_string_lossy().to_string(),
             config_file: config_path().to_string_lossy().to_string(),
-            profiles_dir: profiles_dir().to_string_lossy().to_string(),
+            profiles_dir: local_dir().join("embedded").to_string_lossy().to_string(),
             updates_dir: updates_dir().to_string_lossy().to_string(),
         },
         update: UpdateView {
@@ -422,21 +689,790 @@ fn spawn_monitor(
     });
 }
 
-fn stop_player_inner(st: &AppState, service_id: &str) {
+fn embedded_profile_dir(service_id: &str) -> PathBuf {
+    local_dir().join("embedded").join(sanitize_id(service_id))
+}
+
+/// Unique child-webview label for a service's player tab.
+fn player_label(service_id: &str) -> String {
+    format!("player-{}", sanitize_id(service_id))
+}
+
+fn bring_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Place the active tab's webview below the StreamHub player chrome and keep
+/// every other tab loaded (same size) off-screen, clipped outside the window.
+/// Idle tabs stay alive so switching to them is instant.
+fn layout_player_webviews(app: &AppHandle, st: &AppState, size: Option<(f64, f64)>) {
+    let (w, h) = match size {
+        Some((w, h)) => (w.max(320.0), h.max(140.0 + PLAYER_CHROME_HEIGHT)),
+        None => {
+            let Some(window) = app.get_window("main") else {
+                return;
+            };
+            let scale = window.scale_factor().unwrap_or(1.0);
+            match window.inner_size() {
+                Ok(inner) => {
+                    let logical = inner.to_logical::<f64>(scale);
+                    (
+                        logical.width.max(320.0),
+                        logical.height.max(140.0 + PLAYER_CHROME_HEIGHT),
+                    )
+                }
+                Err(_) => return,
+            }
+        }
+    };
+    let tabs: Vec<PlayerTab>;
+    let active: Option<String>;
+    {
+        let deck = st.deck.lock().unwrap();
+        tabs = deck.tabs.clone();
+        active = deck.active.clone();
+    }
+    let avail_h = (h - PLAYER_CHROME_HEIGHT).max(140.0);
+    let off_x = -(w + 400.0);
+    for tab in tabs {
+        let Some(webview) = app.get_webview(&tab.label) else {
+            continue;
+        };
+        if active.as_deref() == Some(tab.service_id.as_str()) {
+            let _ = webview.set_position(LogicalPosition::new(0.0, PLAYER_CHROME_HEIGHT));
+        } else {
+            let _ = webview.set_position(LogicalPosition::new(off_x, PLAYER_CHROME_HEIGHT));
+        }
+        let _ = webview.set_size(LogicalSize::new(w, avail_h));
+    }
+}
+
+fn pause_webview(app: &AppHandle, label: &str) {
+    if let Some(webview) = app.get_webview(label) {
+        let _ = webview.eval(PLAYER_PAUSE_JS);
+    }
+}
+
+fn focus_main_webview(app: &AppHandle) {
+    if let Some(webview) = app.get_webview("main") {
+        let _ = webview.set_focus();
+    }
+}
+
+/// Show and focus whichever tab is active (if any) after a deck change.
+fn present_active_tab(app: &AppHandle, st: &AppState) {
+    layout_player_webviews(app, st, None);
+    let active_label = {
+        let deck = st.deck.lock().unwrap();
+        let Some(active_id) = deck.active.as_ref() else {
+            return;
+        };
+        deck.tabs
+            .iter()
+            .find(|t| &t.service_id == active_id)
+            .map(|t| t.label.clone())
+    };
+    if let Some(label) = active_label {
+        if let Some(webview) = app.get_webview(&label) {
+            let _ = webview.show();
+            let _ = webview.set_focus();
+            let _ = webview.eval(PLAYER_RESUME_JS);
+        }
+    }
+}
+
+/// Switch to an open player tab. Pauses the previously visible tab first so two
+/// services never play audio over each other.
+fn activate_tab(app: &AppHandle, st: &AppState, service_id: &str) -> Result<(), String> {
+    let prev_label: Option<String>;
+    let target_label: String;
+    {
+        let mut deck = st.deck.lock().unwrap();
+        let idx = deck
+            .tabs
+            .iter()
+            .position(|t| t.service_id == service_id)
+            .ok_or_else(|| "That player isn't open right now.".to_string())?;
+        target_label = deck.tabs[idx].label.clone();
+        if deck.active.as_deref() == Some(service_id) {
+            drop(deck);
+            bring_main_window(app);
+            if let Some(webview) = app.get_webview(&target_label) {
+                let _ = webview.set_focus();
+            }
+            return Ok(());
+        }
+        let now = unix_now();
+        let prev = deck.active.take();
+        deck.tabs[idx].last_active_at = now;
+        deck.active = Some(service_id.to_string());
+        prev_label = prev.and_then(|p| {
+            deck.tabs
+                .iter()
+                .find(|t| t.service_id == p)
+                .map(|t| t.label.clone())
+        });
+        if let Some(info) = st.running.lock().unwrap().get_mut(service_id) {
+            info.last_active_at = now;
+        }
+    }
+    if let Some(label) = prev_label {
+        pause_webview(app, &label);
+    }
+    bring_main_window(app);
+    present_active_tab(app, st);
+    Ok(())
+}
+
+/// Return to the hub while keeping every open player tab loaded in the
+/// background (paused), so picking any of them up again is instant.
+fn park_players_inner(app: &AppHandle, st: &AppState) {
+    let prev = st.deck.lock().unwrap().active.take();
+    let Some(prev) = prev else {
+        return;
+    };
+    let label = {
+        let deck = st.deck.lock().unwrap();
+        deck.tabs
+            .iter()
+            .find(|t| t.service_id == prev)
+            .map(|t| t.label.clone())
+    };
+    if let Some(label) = label {
+        pause_webview(app, &label);
+    }
+    layout_player_webviews(app, st, None);
+    focus_main_webview(app);
+}
+
+/// External (pop-out) browser window player: remove the map entry, then close
+/// the browser process tree.
+fn stop_external_inner(st: &AppState, service_id: &str) {
     let info = st.running.lock().unwrap().remove(service_id);
     if let Some(info) = info {
-        win::stop_process_tree(info.pid);
+        if info.browser_key != "embedded" {
+            win::stop_process_tree(info.pid);
+        }
     }
 }
 
-fn stop_all(st: &AppState) {
+/// Close one in-app player tab and free its webview. If it was the visible tab,
+/// the most recently used remaining tab takes over (or the hub shows when none
+/// are left).
+fn close_player_tab_inner(app: &AppHandle, st: &AppState, service_id: &str) {
+    let removed: Option<(String, bool, Option<String>)> = {
+        let mut deck = st.deck.lock().unwrap();
+        let Some(idx) = deck.tabs.iter().position(|t| t.service_id == service_id) else {
+            // Not an embedded tab; clean up any stale embedded running entry.
+            let mut map = st.running.lock().unwrap();
+            if map
+                .get(service_id)
+                .map(|r| r.browser_key == "embedded")
+                .unwrap_or(false)
+            {
+                map.remove(service_id);
+            }
+            return;
+        };
+        let tab = deck.tabs.remove(idx);
+        let was_active = deck.active.as_deref() == Some(service_id);
+        let mut next_active = None;
+        if was_active {
+            next_active = deck
+                .tabs
+                .iter()
+                .max_by_key(|t| t.last_active_at)
+                .map(|t| t.service_id.clone());
+            deck.active = next_active.clone();
+        }
+        if deck.tabs.is_empty() {
+            deck.active = None;
+            deck.baseline_mb = 0.0;
+        }
+        st.running.lock().unwrap().remove(service_id);
+        Some((tab.label, was_active, next_active))
+    };
+    if let Some((label, was_active, next_active)) = removed {
+        if let Some(webview) = app.get_webview(&label) {
+            if let Ok(url) = webview.url() {
+                remember_url(st, service_id, url.as_str());
+            }
+            let _ = webview.close();
+        }
+        if was_active {
+            if next_active.is_some() {
+                present_active_tab(app, st);
+            } else {
+                layout_player_webviews(app, st, None);
+                bring_main_window(app);
+                focus_main_webview(app);
+            }
+        }
+    }
+}
+
+fn stop_any_player_inner(app: &AppHandle, st: &AppState, service_id: &str) {
+    let embedded_open = st
+        .deck
+        .lock()
+        .unwrap()
+        .tabs
+        .iter()
+        .any(|t| t.service_id == service_id);
+    if embedded_open {
+        close_player_tab_inner(app, st, service_id);
+    } else {
+        stop_external_inner(st, service_id);
+    }
+}
+
+fn stop_all_players(app: &AppHandle, st: &AppState) {
+    let tabs: Vec<(String, String)> = {
+        let deck = st.deck.lock().unwrap();
+        deck.tabs
+            .iter()
+            .map(|t| (t.service_id.clone(), t.label.clone()))
+            .collect()
+    };
+    for (sid, label) in &tabs {
+        if let Some(webview) = app.get_webview(label) {
+            if let Ok(url) = webview.url() {
+                remember_url(st, sid, url.as_str());
+            }
+            let _ = webview.close();
+        }
+    }
+    {
+        let mut deck = st.deck.lock().unwrap();
+        deck.tabs.clear();
+        deck.active = None;
+        deck.baseline_mb = 0.0;
+    }
+    st.running
+        .lock()
+        .unwrap()
+        .retain(|_, r| r.browser_key != "embedded");
     let ids: Vec<String> = st.running.lock().unwrap().keys().cloned().collect();
     for id in ids {
-        stop_player_inner(st, &id);
+        stop_external_inner(st, &id);
     }
 }
 
-fn launch_service_inner(
+fn mark_service_used(st: &AppState, service_id: &str, started_at: u64) {
+    let mut cfg = st.config.lock().unwrap();
+    cfg.last_used.insert(service_id.to_string(), started_at);
+    cfg.last_played = Some(LastPlayed {
+        service_id: service_id.to_string(),
+        at: started_at,
+    });
+    let _ = save_config(&cfg);
+}
+
+/// A URL worth reopening later: a normal web page, never a login / 2FA / OTP
+/// step or a blank page.
+fn is_resumable_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return false;
+    }
+    !auth::looks_like_login_url(Some(url))
+}
+
+/// Remember the last non-login page visited for a service, so Resume reopens
+/// the title/episode page you were on instead of the service's home page.
+fn remember_url(st: &AppState, service_id: &str, url: &str) {
+    let url = url.trim();
+    if !is_resumable_url(url) {
+        return;
+    }
+    let mut cfg = st.config.lock().unwrap();
+    if cfg.last_urls.get(service_id).map(String::as_str) == Some(url) {
+        return;
+    }
+    cfg.last_urls.insert(service_id.to_string(), url.to_string());
+    let _ = save_config(&cfg);
+}
+
+/// Identify common web image formats by magic bytes. Artwork returned from
+/// streaming services' CDNs is usually JPEG, PNG or WebP.
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("image/jpeg")
+    } else if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
+/// Only download public https artwork hosted on a normal domain: never local
+/// hosts, raw IPs or oversized URLs supplied by a page.
+fn is_safe_artwork_url(url: &str) -> bool {
+    let url = url.trim();
+    if !url.starts_with("https://") || url.len() > 2048 {
+        return false;
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let rest = &url["https://".len()..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        ""
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host_l = host.to_ascii_lowercase();
+    if host_l.len() < 4 || !host_l.contains('.') || host_l == "localhost" {
+        return false;
+    }
+    // Reject raw IPv4 literals.
+    if host_l.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return false;
+    }
+    true
+}
+
+#[derive(Deserialize, Default)]
+struct PlayerMetaMsg {
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    ar: String,
+    #[serde(default)]
+    a: String,
+    #[serde(default)]
+    p: String,
+    #[serde(default)]
+    o: String,
+    #[serde(default)]
+    u: String,
+}
+
+fn set_last_title(st: &AppState, service_id: &str, title: &str) {
+    let mut cfg = st.config.lock().unwrap();
+    if cfg.last_titles.get(service_id).map(String::as_str) == Some(title) {
+        return;
+    }
+    cfg.last_titles.insert(service_id.to_string(), title.to_string());
+    let _ = save_config(&cfg);
+}
+
+/// Handle Media Session metadata posted by an embedded player page: remember
+/// the real video name and download the official cover artwork for Continue.
+fn handle_player_meta(st: &AppState, service_id: &str, raw: &str) {
+    let Ok(msg) = serde_json::from_str::<PlayerMetaMsg>(raw) else {
+        return;
+    };
+    let meta_title = {
+        let t = clean_page_title(&msg.t, service_id);
+        if !t.is_empty() {
+            t
+        } else {
+            let ar = clean_page_title(&msg.ar, service_id);
+            if !ar.is_empty() {
+                ar
+            } else {
+                clean_page_title(&msg.p, service_id)
+            }
+        }
+    };
+    if !meta_title.is_empty() {
+        set_last_title(st, service_id, &meta_title);
+    }
+    // Prefer the official Media Session artwork. Fall back to the page's share
+    // image only when the media session actually names a title (so generic
+    // brand banners from home/landing pages never replace a cover).
+    let art = if !msg.a.is_empty() {
+        msg.a.trim().to_string()
+    } else if !meta_title.is_empty() {
+        msg.o.trim().to_string()
+    } else {
+        String::new()
+    };
+    if !is_safe_artwork_url(&art) {
+        return;
+    }
+    {
+        let cfg = st.config.lock().unwrap();
+        if cfg.last_artwork.get(service_id).map(String::as_str) == Some(art.as_str()) {
+            return;
+        }
+    }
+    {
+        let mut pending = st.artwork_pending.lock().unwrap();
+        if pending.get(service_id).map(String::as_str) == Some(art.as_str()) {
+            return;
+        }
+        pending.insert(service_id.to_string(), art.clone());
+    }
+
+    let st2 = st.clone();
+    let sid = service_id.to_string();
+    let page_url = if msg.u.starts_with("https://") || msg.u.starts_with("http://") {
+        msg.u.clone()
+    } else {
+        String::new()
+    };
+    std::thread::spawn(move || {
+        // Tiny debounce so skimming through titles only downloads the cover
+        // the viewer settles on.
+        std::thread::sleep(Duration::from_millis(450));
+        {
+            let pending = st2.artwork_pending.lock().unwrap();
+            if pending.get(&sid).map(String::as_str) != Some(art.as_str()) {
+                return;
+            }
+        }
+        let safe = sanitize_id(&sid);
+        let dir = thumbnails_dir();
+        let _ = fs::create_dir_all(&dir);
+        // Unique temp file per URL so racing downloads never clobber each other.
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let tmp = dir.join(format!("{safe}.{stamp}.tmp"));
+        let dest = dir.join(format!("{safe}.jpg"));
+        let mut result = Err("artwork download failed".to_string());
+        let referers: [Option<&str>; 2] = [
+            if page_url.is_empty() { None } else { Some(page_url.as_str()) },
+            None,
+        ];
+        for referer in referers {
+            if let Ok(_) = net::download_artwork(&art, &tmp, referer) {
+                match fs::read(&tmp) {
+                    Ok(bytes) if sniff_image_mime(&bytes).is_some() => {
+                        let _ = fs::remove_file(&dest);
+                        match fs::rename(&tmp, &dest) {
+                            Ok(()) => {
+                                result = Ok(());
+                                break;
+                            }
+                            Err(e) => result = Err(e.to_string()),
+                        }
+                    }
+                    _ => result = Err("artwork was not an image".to_string()),
+                }
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+        let _ = fs::remove_file(&tmp);
+        {
+            let mut pending = st2.artwork_pending.lock().unwrap();
+            if pending.get(&sid).map(String::as_str) == Some(art.as_str()) {
+                pending.remove(&sid);
+            }
+            // If a newer cover was requested while this one downloaded, let
+            // that newer download own the final thumbnail.
+            if pending.get(&sid).is_some() {
+                return;
+            }
+        }
+        if result.is_ok() {
+            let mut cfg = st2.config.lock().unwrap();
+            cfg.last_artwork.insert(sid.clone(), art.clone());
+            let _ = save_config(&cfg);
+        }
+    });
+}
+
+/// Turn a browser document title into a clean show/movie name.
+/// e.g. "Watch The Crown | Netflix Official Site" -> "The Crown"
+///      "Prime Video: The Boys - Season 3" -> "The Boys - Season 3"
+///      "The Morning Show - Apple TV+" -> "The Morning Show"
+fn clean_page_title(raw: &str, service_id: &str) -> String {
+    // Strip leading icon glyphs / zero-width marks some sites prepend (e.g. the
+    // Apple logo before "Try Apple TV…").
+    let mut title: String = raw
+        .trim()
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return String::new();
+    }
+    for sep in [" | ", " • ", " — ", " – "] {
+        if let Some((first, _)) = title.split_once(sep) {
+            let first = first.trim();
+            if !first.is_empty() {
+                title = first.to_string();
+            }
+        }
+    }
+    if let Some((head, tail)) = title.rsplit_once(" - ") {
+        let tail_l = tail.to_ascii_lowercase();
+        const BRANDS: &[&str] = &[
+            "netflix", "prime video", "amazon", "hulu", "disney", "youtube", "apple tv",
+            "hbo", "max", "crunchyroll", "paramount", "peacock", "hotstar", "official",
+            "watch online", "streaming",
+        ];
+        let site_tail = tail_l.starts_with("watch ") || tail_l.starts_with("stream ");
+        if (site_tail || BRANDS.iter().any(|b| tail_l.contains(b))) && !head.trim().is_empty() {
+            title = head.trim().to_string();
+        }
+    }
+    loop {
+        let lower = title.to_ascii_lowercase();
+        let mut changed = false;
+        for prefix in [
+            "watch ",
+            "prime video: ",
+            "netflix: ",
+            "disney+: ",
+            "hulu: ",
+            "hbo max: ",
+            "max: ",
+            "apple tv+: ",
+            "crunchyroll: ",
+            "youtube: ",
+        ] {
+            if lower.starts_with(prefix) {
+                title = title[prefix.len()..].trim().to_string();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let lower = title.to_ascii_lowercase();
+    const GENERIC: &[&str] = &[
+        "home",
+        "netflix",
+        "prime video",
+        "amazon prime video",
+        "disney+",
+        "disney plus",
+        "hbo max",
+        "max",
+        "apple tv",
+        "apple tv+",
+        "hulu",
+        "youtube",
+        "crunchyroll",
+        "paramount+",
+        "peacock",
+        "jiohotstar",
+        "hotstar",
+        "sign in",
+        "log in",
+        "login",
+        "watch movies",
+        "watch tv shows",
+        "watch tv",
+        "streaming",
+        "video",
+        "loading...",
+        "just a moment...",
+        "access denied",
+        "error",
+        "page not found",
+        "404",
+    ];
+    let brand = services::find_builtin(service_id)
+        .map(|b| b.name.to_ascii_lowercase())
+        .unwrap_or_default();
+    if title.chars().count() < 2
+        || GENERIC.iter().any(|g| lower == *g)
+        || (!brand.is_empty() && lower == brand)
+        || lower.starts_with("watch movies")
+        || lower.starts_with("watch tv")
+        || lower.contains("watch tv shows")
+        || lower.contains("live cricket")
+        || lower.contains("movies, specials")
+        || lower.contains("start watching")
+        || (lower.starts_with("try ") && lower.contains("free"))
+    {
+        return String::new();
+    }
+    title.chars().take(80).collect::<String>().trim().to_string()
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Return a saved Continue thumbnail as a data URL (fetched on demand by the
+/// Continue/Home views rather than on every state poll).
+#[tauri::command]
+fn get_thumbnail(id: String) -> Result<Option<String>, String> {
+    let safe = sanitize_id(&id);
+    if safe.is_empty() || safe != id {
+        return Ok(None);
+    }
+    let path = thumbnails_dir().join(format!("{safe}.jpg"));
+    match fs::read(&path) {
+        Ok(bytes) if !bytes.is_empty() => {
+            if let Some(mime) = sniff_image_mime(&bytes) {
+                Ok(Some(format!(
+                    "data:{mime};base64,{}",
+                    base64_encode(&bytes)
+                )))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Record that a service's login completed. Returns true when this call added
+/// the service (false if it was already signed in).
+fn record_signed_in(st: &AppState, service_id: &str) -> bool {
+    let mut cfg = st.config.lock().unwrap();
+    if cfg.signed_in.iter().any(|s| s == service_id) {
+        return false;
+    }
+    cfg.signed_in.push(service_id.to_string());
+    if !cfg.setup_done.iter().any(|s| s == service_id) {
+        cfg.setup_done.push(service_id.to_string());
+    }
+    // Signing in to a service always brings it back to Home, even if it was
+    // previously removed from Home.
+    cfg.hidden.retain(|s| s != service_id);
+    let _ = save_config(&cfg);
+    true
+}
+
+/// Remove a service from the connected list when its player actually lands on
+/// a login flow (for example an expired session or a half-finished 2FA step).
+/// The browser profile itself is kept.
+fn record_signed_out(st: &AppState, service_id: &str) -> bool {
+    let mut cfg = st.config.lock().unwrap();
+    let before = cfg.signed_in.len();
+    cfg.signed_in.retain(|s| s != service_id);
+    cfg.setup_done.retain(|s| s != service_id);
+    if cfg.signed_in.len() == before {
+        return false;
+    }
+    let _ = save_config(&cfg);
+    true
+}
+
+/// Watch an embedded player for signs of a successful sign-in. Uses cookie
+/// names from the service's own profile plus login-route transitions; never
+/// reads passwords or page content.
+fn spawn_auth_watcher(app: AppHandle, st: AppState, service_id: String, webview_label: String) {
+    std::thread::spawn(move || {
+        let mut saw_login_route = false;
+        let mut stable_ticks = 0u32;
+        let mut missing_ticks = 0u32;
+        let mut first = true;
+        loop {
+            // Poll often enough to catch short sign-in screens and redirects, but
+            // require several consecutive clean polls before marking Connected.
+            if !first {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            first = false;
+            // Keep watching for as long as this player tab is open (even while
+            // it is parked or hidden behind another tab).
+            let tab_open = st
+                .deck
+                .lock()
+                .unwrap()
+                .tabs
+                .iter()
+                .any(|t| t.service_id == service_id);
+            if !tab_open {
+                break;
+            }
+            let Some(webview) = app.get_webview(&webview_label) else {
+                missing_ticks += 1;
+                if missing_ticks > 26 {
+                    break;
+                }
+                continue;
+            };
+            missing_ticks = 0;
+            let url = webview.url().ok().map(|u| u.to_string());
+            if let Some(current_url) = url.as_deref() {
+                remember_url(&st, &service_id, current_url);
+            }
+            let on_login_route = auth::looks_like_login_url(url.as_deref());
+            if on_login_route {
+                // Landing on a login / 2FA / verification route means the
+                // session is not fully signed in yet. Drop it from Connected
+                // if a cookie had previously marked it too early.
+                saw_login_route = true;
+                stable_ticks = 0;
+                record_signed_out(&st, &service_id);
+                // A title captured from a sign-in screen is not a video name.
+                let stale_login_title = {
+                    let cfg = st.config.lock().unwrap();
+                    cfg.last_titles.get(&service_id).map(|t| {
+                        let lower = t.to_ascii_lowercase();
+                        lower.contains("sign in")
+                            || lower.contains("sign-in")
+                            || lower.contains("log in")
+                            || lower.contains("login")
+                    }).unwrap_or(false)
+                };
+                if stale_login_title {
+                    let mut cfg = st.config.lock().unwrap();
+                    if cfg.last_titles.remove(&service_id).is_some() {
+                        let _ = save_config(&cfg);
+                    }
+                }
+                // Keep watching: once the login finishes we add it back.
+                continue;
+            }
+
+            let cookies = webview.cookies().unwrap_or_default();
+            let names: Vec<String> = cookies
+                .iter()
+                .filter(|c| c.value().len() >= 4)
+                .map(|c| c.name().to_ascii_lowercase())
+                .collect();
+            let strong = auth::strong_auth_cookie(&service_id, &names);
+            let session = auth::session_cookie_present(&service_id, &names)
+                && (saw_login_route || st.config.lock().unwrap().signed_in.iter().any(|s| s == &service_id));
+            if strong || session {
+                // Require a few consecutive non-login polls so an initial
+                // request that is still redirecting to a login page (or 2FA
+                // prompt) can never mark a service as connected too early.
+                stable_ticks += 1;
+                if stable_ticks >= 4 {
+                    record_signed_in(&st, &service_id);
+                }
+            } else {
+                stable_ticks = 0;
+            }
+        }
+    });
+}
+
+/// Open a service inside StreamHub itself as a child WebView2 below the player
+/// chrome. If that service already has a tab, switch to it instantly instead
+/// of reloading; an explicit URL (search / "open home") navigates that tab.
+fn launch_embedded_inner(
     app: &AppHandle,
     st: &AppState,
     service_id: &str,
@@ -445,7 +1481,221 @@ fn launch_service_inner(
     let cfg_now = st.config.lock().unwrap().clone();
     let target = resolve_service(&cfg_now, service_id)
         .ok_or_else(|| "That service isn't available anymore.".to_string())?;
-    let target_url = url_override.unwrap_or(target.url);
+    let has_explicit_url = url_override.is_some();
+    let target_url = match url_override {
+        Some(explicit) => explicit,
+        None => cfg_now
+            .last_urls
+            .get(service_id)
+            .filter(|u| is_resumable_url(u))
+            .cloned()
+            .unwrap_or(target.url),
+    };
+    let parsed = target_url
+        .parse::<tauri::Url>()
+        .map_err(|_| "That service address isn't a valid web address.".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("Only website addresses can open inside StreamHub.".to_string());
+    }
+
+    // Already open as a tab? Switching is instant: the page stays loaded.
+    let existing: Option<String> = st
+        .deck
+        .lock()
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.service_id == service_id)
+        .map(|t| t.label.clone());
+    if let Some(label) = existing {
+        if has_explicit_url {
+            if let Some(webview) = app.get_webview(&label) {
+                let _ = webview.navigate(parsed);
+            }
+        }
+        activate_tab(app, st, service_id)?;
+        return Ok(());
+    }
+
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "The main window isn't available.".to_string())?;
+
+    // Pop-out browser windows follow the "close pop-outs" preference, but
+    // in-app tabs stay open so switching between services remains instant.
+    if cfg_now.auto_close_previous {
+        let others: Vec<String> = st
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r.browser_key != "embedded")
+            .map(|(id, _)| id.clone())
+            .collect();
+        for other in others {
+            stop_external_inner(st, &other);
+        }
+    }
+
+    // Make room when the tab strip is full: drop the least recently used tab.
+    let evict = {
+        let deck = st.deck.lock().unwrap();
+        if deck.tabs.len() >= MAX_PLAYER_TABS {
+            deck.tabs
+                .iter()
+                .filter(|t| Some(&t.service_id) != deck.active.as_ref())
+                .min_by_key(|t| t.last_active_at)
+                .map(|t| t.service_id.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(evict_id) = evict {
+        close_player_tab_inner(app, st, &evict_id);
+    }
+
+    let profile_dir = embedded_profile_dir(service_id);
+    fs::create_dir_all(&profile_dir)
+        .map_err(|e| format!("Could not create the player profile folder: {e}"))?;
+
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let inner = window
+        .inner_size()
+        .map_err(|e| format!("Could not read the window size: {e}"))?;
+    let logical = inner.to_logical::<f64>(scale);
+    let width = logical.width.max(320.0);
+    let height = (logical.height - PLAYER_CHROME_HEIGHT).max(140.0);
+
+    // Pause the previously visible tab while the new one is prepared, then the
+    // two swap places once the new webview exists.
+    let prev_active_label: Option<String> = {
+        let deck = st.deck.lock().unwrap();
+        deck.active.as_ref().and_then(|active| {
+            deck.tabs
+                .iter()
+                .find(|t| &t.service_id == active)
+                .map(|t| t.label.clone())
+        })
+    };
+    if let Some(label) = prev_active_label {
+        pause_webview(app, &label);
+    }
+
+    let first_tab = st.deck.lock().unwrap().tabs.is_empty();
+    let baseline_now = if first_tab {
+        win::process_tree_memory_mb(std::process::id())
+    } else {
+        0.0
+    };
+
+    let label = player_label(service_id);
+    let title_state = st.clone();
+    let title_service = service_id.to_string();
+    let builder = WebviewBuilder::new(label.as_str(), WebviewUrl::External(parsed))
+        .data_directory(profile_dir)
+        .initialization_script(PLAYER_INIT_SCRIPT)
+        .on_document_title_changed(move |_webview, title| {
+            let cleaned = clean_page_title(&title, &title_service);
+            if cleaned.is_empty() {
+                // Generic/landing titles are ignored so the last real video
+                // name stays available for Continue.
+                return;
+            }
+            let mut cfg = title_state.config.lock().unwrap();
+            if cfg.last_titles.get(&title_service).map(String::as_str) != Some(cleaned.as_str()) {
+                cfg.last_titles.insert(title_service.clone(), cleaned);
+                let _ = save_config(&cfg);
+            }
+        });
+
+    // Start off-screen; present_active_tab moves it into view after the deck
+    // knows about it, so there is no flash over the previous tab.
+    let off_x = -(width + 400.0);
+    let webview = window
+        .add_child(
+            builder,
+            LogicalPosition::new(off_x, PLAYER_CHROME_HEIGHT),
+            LogicalSize::new(width, height),
+        )
+        .map_err(|e| format!("Couldn't open {} inside StreamHub: {e}", target.name))?;
+
+    let meta_state = st.clone();
+    let meta_service = service_id.to_string();
+    win::attach_player_message_handler(&webview, move |raw| {
+        handle_player_meta(&meta_state, &meta_service, &raw);
+    });
+
+    let started_at = unix_now();
+    {
+        let mut deck = st.deck.lock().unwrap();
+        if first_tab {
+            deck.baseline_mb = baseline_now;
+        }
+        deck.tabs.push(PlayerTab {
+            service_id: service_id.to_string(),
+            label: label.clone(),
+            last_active_at: started_at,
+        });
+        deck.active = Some(service_id.to_string());
+    }
+    {
+        let mut map = st.running.lock().unwrap();
+        map.insert(
+            service_id.to_string(),
+            RunningInfo {
+                service_id: service_id.to_string(),
+                pid: 0,
+                started_at,
+                memory_mb: 0.0,
+                browser_key: "embedded".to_string(),
+                last_active_at: started_at,
+            },
+        );
+    }
+    mark_service_used(st, service_id, started_at);
+    present_active_tab(app, st);
+    spawn_auth_watcher(app.clone(), st.clone(), service_id.to_string(), label);
+    Ok(())
+}
+
+/// Pop the embedded player out into a separate Edge/Chrome app window. Used
+/// only as a troubleshooting fallback from the player bar.
+fn launch_external_inner(
+    app: &AppHandle,
+    st: &AppState,
+    service_id: &str,
+    url_override: Option<String>,
+) -> Result<(), String> {
+    // Popping this service out closes its in-app tab (after saving the page it
+    // is on); any other in-app tabs stay open.
+    let pop_label = st
+        .deck
+        .lock()
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.service_id == service_id)
+        .map(|t| t.label.clone());
+    if let Some(label) = pop_label {
+        if let Some(webview) = app.get_webview(&label) {
+            if let Ok(url) = webview.url() {
+                remember_url(st, service_id, url.as_str());
+            }
+        }
+        close_player_tab_inner(app, st, service_id);
+    }
+    let cfg_now = st.config.lock().unwrap().clone();
+    let target = resolve_service(&cfg_now, service_id)
+        .ok_or_else(|| "That service isn't available anymore.".to_string())?;
+    // When popping out, resume the page the embedded player was just on.
+    let target_url = url_override.unwrap_or_else(|| {
+        cfg_now
+            .last_urls
+            .get(service_id)
+            .filter(|u| is_resumable_url(u))
+            .cloned()
+            .unwrap_or_else(|| target.url.clone())
+    });
     let browser = resolve_browser(&cfg_now)?;
 
     // Already open? Bring it forward instead of launching a second copy.
@@ -465,11 +1715,18 @@ fn launch_service_inner(
         return Ok(());
     }
 
-    // Park the previous player first when "one at a time" is enabled.
+    // Park the previous pop-out player first when "one at a time" is enabled.
     if cfg_now.auto_close_previous {
-        let others: Vec<String> = st.running.lock().unwrap().keys().cloned().collect();
+        let others: Vec<String> = st
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r.browser_key != "embedded")
+            .map(|(id, _)| id.clone())
+            .collect();
         for other in others {
-            stop_player_inner(st, &other);
+            stop_external_inner(st, &other);
         }
     }
 
@@ -518,21 +1775,11 @@ fn launch_service_inner(
                 started_at,
                 memory_mb: 0.0,
                 browser_key: browser.key.clone(),
+                last_active_at: 0,
             },
         );
     }
-    {
-        let mut cfg = st.config.lock().unwrap();
-        if !cfg.setup_done.iter().any(|s| s == service_id) {
-            cfg.setup_done.push(service_id.to_string());
-        }
-        cfg.last_used.insert(service_id.to_string(), started_at);
-        cfg.last_played = Some(LastPlayed {
-            service_id: service_id.to_string(),
-            at: started_at,
-        });
-        let _ = save_config(&cfg);
-    }
+    mark_service_used(st, service_id, started_at);
 
     // Minimize before the monitor starts, so an instant crash can still bring
     // the hub back.
@@ -552,6 +1799,16 @@ fn launch_service_inner(
 }
 
 fn focus_player_inner(app: &AppHandle, st: &AppState, service_id: &str) -> Result<(), String> {
+    let embedded_open = st
+        .deck
+        .lock()
+        .unwrap()
+        .tabs
+        .iter()
+        .any(|t| t.service_id == service_id);
+    if embedded_open {
+        return activate_tab(app, st, service_id);
+    }
     let pid = st
         .running
         .lock()
@@ -686,12 +1943,19 @@ fn remove_profile_dirs(service_id: &str) {
         let dir = profiles_dir().join(&key).join(&safe);
         let _ = fs::remove_dir_all(dir);
     }
+    let _ = fs::remove_dir_all(embedded_profile_dir(service_id));
+    let _ = fs::remove_file(thumbnails_dir().join(format!("{safe}.jpg")));
 }
 
 fn cleanup_config_for_removed_service(cfg: &mut Config, id: &str) {
     cfg.pinned.retain(|s| s != id);
+    cfg.hidden.retain(|s| s != id);
+    cfg.signed_in.retain(|s| s != id);
     cfg.setup_done.retain(|s| s != id);
     cfg.last_used.remove(id);
+    cfg.last_urls.remove(id);
+    cfg.last_titles.remove(id);
+    cfg.last_artwork.remove(id);
     if cfg.last_played.as_ref().map(|p| p.service_id.as_str()) == Some(id) {
         cfg.last_played = None;
     }
@@ -701,7 +1965,7 @@ fn cleanup_config_for_removed_service(cfg: &mut Config, id: &str) {
         let best = cfg
             .last_used
             .iter()
-            .filter(|(sid, _)| cfg.setup_done.contains(sid))
+            .filter(|(sid, _)| cfg.signed_in.contains(sid))
             .max_by_key(|(_, ts)| **ts)
             .map(|(sid, ts)| (sid.clone(), *ts));
         if let Some((service_id, at)) = best {
@@ -715,30 +1979,41 @@ fn cleanup_config_for_removed_service(cfg: &mut Config, id: &str) {
 // ---------------------------------------------------------------------------
 
 fn load_discover(st: &AppState, force: bool) -> Result<DiscoverFeed, String> {
-    let (key, region) = {
+    let (key, region, signed_in) = {
         let cfg = st.config.lock().unwrap();
-        (cfg.tmdb_key.trim().to_string(), cfg.region.trim().to_uppercase())
+        (
+            cfg.tmdb_key.trim().to_string(),
+            cfg.region.trim().to_uppercase(),
+            cfg.signed_in
+                .iter()
+                .filter(|id| !cfg.hidden.contains(*id))
+                .cloned()
+                .collect::<Vec<String>>(),
+        )
     };
     if key.is_empty() {
         return Err("TMDB_KEY_MISSING".to_string());
+    }
+    if signed_in.is_empty() {
+        return Err("CONNECT_SERVICE_FIRST".to_string());
     }
     if region.len() != 2 || !region.chars().all(|c| c.is_ascii_alphabetic()) {
         return Err("Choose a valid region first.".to_string());
     }
     if !force {
-        if let Some(cached) = discover::load_cache(&region) {
+        if let Some(cached) = discover::load_cache(&region, &signed_in) {
             if unix_now().saturating_sub(cached.fetched_at) < DISCOVER_TTL_SECS {
                 return Ok(cached);
             }
         }
     }
-    let rows = discover::fetch(&key, &region)?;
+    let rows = discover::fetch(&key, &region, &signed_in)?;
     let feed = DiscoverFeed {
         fetched_at: unix_now(),
         region,
         rows,
     };
-    let _ = discover::save_cache(&feed);
+    let _ = discover::save_cache(&feed, &signed_in);
     Ok(feed)
 }
 
@@ -858,6 +2133,43 @@ fn set_tmdb_key(key: String, state: State<'_, AppState>) -> Result<StatePayload,
 }
 
 #[tauri::command]
+fn set_service_hidden(
+    id: String,
+    hidden: bool,
+    state: State<'_, AppState>,
+) -> Result<StatePayload, String> {
+    let st = state.inner();
+    {
+        let mut cfg = st.config.lock().unwrap();
+        if !cfg.service_exists(&id) {
+            return Err("That service isn't available.".to_string());
+        }
+        if hidden {
+            if !cfg.hidden.iter().any(|s| s == &id) {
+                cfg.hidden.push(id);
+            }
+        } else {
+            cfg.hidden.retain(|s| s != &id);
+        }
+        save_config(&cfg)?;
+    }
+    Ok(build_payload(st))
+}
+
+#[tauri::command]
+fn mark_signed_in(id: String, state: State<'_, AppState>) -> Result<StatePayload, String> {
+    let st = state.inner();
+    {
+        let cfg = st.config.lock().unwrap();
+        if !cfg.service_exists(&id) {
+            return Err("That service isn't available.".to_string());
+        }
+    }
+    record_signed_in(st, &id);
+    Ok(build_payload(st))
+}
+
+#[tauri::command]
 fn skip_update(version: String, state: State<'_, AppState>) -> Result<StatePayload, String> {
     let st = state.inner();
     {
@@ -930,9 +2242,11 @@ fn add_custom_service(
 async fn remove_custom_service(
     id: String,
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<StatePayload, String> {
     let st = state.inner().clone();
     let st2 = st.clone();
+    let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         {
             let cfg = st2.config.lock().unwrap();
@@ -940,7 +2254,7 @@ async fn remove_custom_service(
                 return Err("That custom service doesn't exist.".to_string());
             }
         }
-        stop_player_inner(&st2, &id);
+        stop_any_player_inner(&app2, &st2, &id);
         remove_profile_dirs(&id);
         {
             let mut cfg = st2.config.lock().unwrap();
@@ -959,9 +2273,11 @@ async fn remove_custom_service(
 async fn reset_service_session(
     id: String,
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<StatePayload, String> {
     let st = state.inner().clone();
     let st2 = st.clone();
+    let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         {
             let cfg = st2.config.lock().unwrap();
@@ -969,7 +2285,7 @@ async fn reset_service_session(
                 return Err("That service isn't available.".to_string());
             }
         }
-        stop_player_inner(&st2, &id);
+        stop_any_player_inner(&app2, &st2, &id);
         remove_profile_dirs(&id);
         {
             let mut cfg = st2.config.lock().unwrap();
@@ -984,21 +2300,37 @@ async fn reset_service_session(
 }
 
 #[tauri::command]
-async fn reset_all_sessions(state: State<'_, AppState>) -> Result<StatePayload, String> {
+async fn reset_all_sessions(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
     let st = state.inner().clone();
     let st2 = st.clone();
+    let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        stop_all(&st2);
+        stop_all_players(&app2, &st2);
         if profiles_dir().exists() {
             let _ = fs::remove_dir_all(profiles_dir());
         }
+        let embedded_root = local_dir().join("embedded");
+        if embedded_root.exists() {
+            let _ = fs::remove_dir_all(embedded_root);
+        }
+        if thumbnails_dir().exists() {
+            let _ = fs::remove_dir_all(thumbnails_dir());
+        }
         {
             let mut cfg = st2.config.lock().unwrap();
+            cfg.signed_in.clear();
             cfg.setup_done.clear();
             cfg.last_used.clear();
+            cfg.last_urls.clear();
+            cfg.last_titles.clear();
+            cfg.last_artwork.clear();
             cfg.last_played = None;
             save_config(&cfg)?;
         }
+        let _ = st2.artwork_pending.lock().unwrap().clear();
         Ok(())
     })
     .await
@@ -1009,15 +2341,26 @@ async fn reset_all_sessions(state: State<'_, AppState>) -> Result<StatePayload, 
 #[tauri::command]
 async fn launch_service(
     id: String,
+    home: Option<bool>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<StatePayload, String> {
     let st = state.inner().clone();
     let st2 = st.clone();
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || launch_service_inner(&app2, &st2, &id, None))
-        .await
-        .map_err(|e| e.to_string())??;
+    // `home: true` forces the service's home page (used by Discover's
+    // "Open … home" action). Otherwise Resume reopens the last title/page.
+    let explicit_home = if home.unwrap_or(false) {
+        let cfg = st2.config.lock().unwrap();
+        resolve_service(&cfg, &id).map(|t| t.url)
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        launch_embedded_inner(&app2, &st2, &id, explicit_home)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(build_payload(&st))
 }
 
@@ -1033,7 +2376,7 @@ async fn launch_search(
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let url = services::search_url(&id, query.trim());
-        launch_service_inner(&app2, &st2, &id, url)
+        launch_embedded_inner(&app2, &st2, &id, url)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1041,13 +2384,114 @@ async fn launch_search(
 }
 
 #[tauri::command]
-async fn stop_player(id: String, state: State<'_, AppState>) -> Result<StatePayload, String> {
+async fn pop_out_player(
+    id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
     let st = state.inner().clone();
     let st2 = st.clone();
-    tauri::async_runtime::spawn_blocking(move || stop_player_inner(&st2, &id))
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        launch_external_inner(&app2, &st2, &id, None)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(build_payload(&st))
+}
+
+#[tauri::command]
+async fn stop_player(
+    id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || stop_any_player_inner(&app2, &st2, &id))
         .await
         .map_err(|e| e.to_string())?;
     Ok(build_payload(&st))
+}
+
+/// Close one in-app player tab (the × on a tab).
+#[tauri::command]
+async fn close_player_tab(
+    id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || close_player_tab_inner(&app2, &st2, &id))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(build_payload(&st))
+}
+
+/// Close every in-app player tab.
+#[tauri::command]
+async fn close_player_tabs(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ids: Vec<String> = st2
+            .deck
+            .lock()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.service_id.clone())
+            .collect();
+        for id in ids {
+            close_player_tab_inner(&app2, &st2, &id);
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(build_payload(&st))
+}
+
+/// Return to the hub while keeping open player tabs loaded in the background.
+#[tauri::command]
+async fn park_players(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || park_players_inner(&app2, &st2))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(build_payload(&st))
+}
+
+/// Instant switch between open player tabs.
+#[tauri::command]
+async fn switch_player(
+    id: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || activate_tab(&app2, &st2, &id))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(build_payload(&st))
+}
+
+#[tauri::command]
+fn layout_player(width: f64, height: f64, state: State<'_, AppState>, app: AppHandle) {
+    layout_player_webviews(&app, state.inner(), Some((width, height)));
 }
 
 #[tauri::command]
@@ -1055,27 +2499,29 @@ async fn focus_player(
     id: String,
     state: State<'_, AppState>,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<StatePayload, String> {
     let st = state.inner().clone();
+    let st2 = st.clone();
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || focus_player_inner(&app2, &st, &id))
+    tauri::async_runtime::spawn_blocking(move || focus_player_inner(&app2, &st2, &id))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    Ok(build_payload(&st))
 }
 
 #[tauri::command]
 fn quit_app(state: State<'_, AppState>, app: AppHandle) {
     let st = state.inner();
     st.allow_exit.store(true, Ordering::SeqCst);
-    stop_all(st);
+    stop_all_players(&app, st);
     app.exit(0);
 }
 
 #[tauri::command]
 fn open_profiles_folder(state: State<'_, AppState>) -> Result<(), String> {
     let _ = state;
-    let dir = profiles_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Could not create the profiles folder: {e}"))?;
+    let dir = local_dir().join("embedded");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create the player profile folder: {e}"))?;
     win::open_folder(&dir)
 }
 
@@ -1158,7 +2604,7 @@ async fn install_update(state: State<'_, AppState>, app: AppHandle) -> Result<()
         .map_err(|e| format!("Could not start the update helper: {e}"))?;
 
     st.allow_exit.store(true, Ordering::SeqCst);
-    stop_all(&st);
+    stop_all_players(&app, &st);
     app.exit(0);
     Ok(())
 }
@@ -1178,11 +2624,41 @@ async fn get_discover(
 // Entry point
 // ---------------------------------------------------------------------------
 
+/// Old 0.2.0 builds saved raw screen captures that came out black for DRM
+/// streams; those predate official artwork downloads (`last_artwork`). Remove
+/// any thumbnail that wasn't downloaded from a service's media metadata.
+fn cleanup_legacy_thumbnails(cfg: &Config) {
+    let dir = thumbnails_dir();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".tmp") {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !cfg.last_artwork.contains_key(stem) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 fn main() {
     let initial = load_config();
+    cleanup_legacy_thumbnails(&initial);
     let state = AppState {
         config: Arc::new(Mutex::new(initial)),
         running: Arc::new(Mutex::new(HashMap::new())),
+        deck: Arc::new(Mutex::new(PlayerDeck::default())),
+        artwork_pending: Arc::new(Mutex::new(HashMap::new())),
         update: Arc::new(Mutex::new(UpdateState {
             available: None,
             error: None,
@@ -1201,6 +2677,8 @@ fn main() {
             set_browser,
             set_region,
             set_tmdb_key,
+            set_service_hidden,
+            mark_signed_in,
             skip_update,
             toggle_pin,
             add_custom_service,
@@ -1209,11 +2687,18 @@ fn main() {
             reset_all_sessions,
             launch_service,
             launch_search,
+            pop_out_player,
+            layout_player,
             stop_player,
+            close_player_tab,
+            close_player_tabs,
+            park_players,
+            switch_player,
             focus_player,
             quit_app,
             open_profiles_folder,
             open_external,
+            get_thumbnail,
             check_update,
             install_update,
             get_discover,
@@ -1231,8 +2716,16 @@ fn main() {
                     if st.allow_exit.load(Ordering::SeqCst) {
                         return;
                     }
-                    let has_players = !st.running.lock().unwrap().is_empty();
-                    if has_players {
+                    // The embedded player lives inside this window and closes
+                    // with it, so only separate pop-out browser windows need
+                    // the "Keep watching / Close both" confirmation.
+                    let has_external = st
+                        .running
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|r| r.browser_key != "embedded");
+                    if has_external {
                         api.prevent_close();
                         let _ = close_handle.emit("close-requested", ());
                     }

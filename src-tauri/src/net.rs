@@ -84,6 +84,45 @@ pub fn get(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Result<Vec
     })
 }
 
+/// Download official artwork (poster/cover URL exposed by the page's Media
+/// Session metadata) using a browser-like user agent. The destination file is
+/// written only on success.
+pub fn download_artwork(url: &str, dest: &Path, referer: Option<&str>) -> Result<u64, String> {
+    if !url.starts_with("https://") {
+        return Err("artwork URL is not https".to_string());
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    let mut cmd = base_command();
+    cmd.args([
+        "-sS",
+        "-L",
+        "--fail",
+        "--max-time",
+        "25",
+        "--max-filesize",
+        "6291456",
+        "-A",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36 Edg/160.0.0.0",
+    ]);
+    if let Some(ref_url) = referer {
+        cmd.arg("-e").arg(ref_url);
+    }
+    cmd.arg("-o").arg(dest).arg(url);
+    let output = cmd.output().map_err(|e| format!("Could not start curl: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(dest);
+        return Err(clean_stderr(&output.stderr));
+    }
+    let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size < 800 {
+        let _ = std::fs::remove_file(dest);
+        return Err("artwork file was too small".to_string());
+    }
+    Ok(size)
+}
+
 /// Download a URL to a local file. Returns the number of bytes written.
 pub fn download(url: &str, dest: &Path, timeout_secs: u64) -> Result<u64, String> {
     if dest.exists() {

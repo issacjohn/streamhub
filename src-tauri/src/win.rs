@@ -282,6 +282,44 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Could not open the folder: {e}"))
 }
 
+/// Listen for `SHMETA:` messages posted by the player page script (Media
+/// Session metadata + artwork). Uses WebView2's native web message channel so
+/// no Tauri IPC or ACL access is exposed to the remote streaming pages.
+pub fn attach_player_message_handler<F>(webview: &tauri::Webview, on_message: F)
+where
+    F: Fn(String) + Send + Sync + 'static,
+{
+    use std::sync::Arc;
+    use webview2_com::{CoTaskMemPWSTR, WebMessageReceivedEventHandler};
+    use windows::core::PWSTR;
+
+    let cb: Arc<dyn Fn(String) + Send + Sync> = Arc::new(on_message);
+    let _ = webview.with_webview(move |platform| {
+        let controller = platform.controller();
+        let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+            return;
+        };
+        let cb = cb.clone();
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+            if let Some(args) = args {
+                let mut pw = PWSTR::null();
+                unsafe {
+                    args.TryGetWebMessageAsString(&mut pw)?;
+                }
+                let text = CoTaskMemPWSTR::from(pw).to_string();
+                if let Some(raw) = text.strip_prefix("SHMETA:") {
+                    cb(raw.to_string());
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        unsafe {
+            let _ = core.add_WebMessageReceived(&handler, &mut token);
+        }
+    });
+}
+
 /// Two-letter region from the Windows display locale (e.g. en-IN -> IN).
 pub fn locale_region() -> Option<String> {
     let mut buf = [0u16; 96];

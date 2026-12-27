@@ -184,8 +184,11 @@ fn fetch_row(
     })
 }
 
-/// Fetch one row of popular movies + TV per matched built-in service.
-pub fn fetch(api_key: &str, region: &str) -> Result<Vec<DiscoverRow>, String> {
+/// Fetch one row of popular movies + TV per signed-in built-in service.
+pub fn fetch(api_key: &str, region: &str, allowed: &[String]) -> Result<Vec<DiscoverRow>, String> {
+    if allowed.is_empty() {
+        return Err("Connect a service first — once you're signed in it appears here with recommendations.".to_string());
+    }
     let region = region.trim().to_uppercase();
     let providers_value = tmdb_get(
         api_key,
@@ -212,13 +215,16 @@ pub fn fetch(api_key: &str, region: &str) -> Result<Vec<DiscoverRow>, String> {
 
     let mut matches: Vec<(String, i64, String)> = Vec::new();
     for builtin in BUILTINS {
+        if !allowed.iter().any(|id| id == builtin.id) {
+            continue;
+        }
         if let Some((provider_id, provider_name)) = services::match_provider(builtin.id, &providers) {
             matches.push((builtin.id.to_string(), provider_id, provider_name));
         }
     }
     if matches.is_empty() {
         return Err(format!(
-            "None of the built-in services were found for {region} on TMDB. Try another region."
+            "None of your connected services are listed on TMDB for {region}. Try another region or connect more services."
         ));
     }
 
@@ -258,12 +264,32 @@ pub fn fetch(api_key: &str, region: &str) -> Result<Vec<DiscoverRow>, String> {
     Ok(rows)
 }
 
-pub fn cache_path(region: &str) -> PathBuf {
-    cache_dir().join(format!("discover_{}.json", region.to_lowercase()))
+fn allowed_signature(allowed: &[String]) -> String {
+    let mut ids: Vec<&str> = allowed.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in ids {
+        for byte in id.bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
-pub fn load_cache(region: &str) -> Option<DiscoverFeed> {
-    let bytes = std::fs::read(cache_path(region)).ok()?;
+pub fn cache_path(region: &str, allowed: &[String]) -> PathBuf {
+    cache_dir().join(format!(
+        "discover_{}_{}.json",
+        region.to_lowercase(),
+        allowed_signature(allowed)
+    ))
+}
+
+pub fn load_cache(region: &str, allowed: &[String]) -> Option<DiscoverFeed> {
+    let bytes = std::fs::read(cache_path(region, allowed)).ok()?;
     let feed: DiscoverFeed = serde_json::from_slice(&bytes).ok()?;
     if feed.region.eq_ignore_ascii_case(region) {
         Some(feed)
@@ -272,8 +298,8 @@ pub fn load_cache(region: &str) -> Option<DiscoverFeed> {
     }
 }
 
-pub fn save_cache(feed: &DiscoverFeed) -> Result<(), String> {
+pub fn save_cache(feed: &DiscoverFeed, allowed: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec(feed).map_err(|e| e.to_string())?;
-    std::fs::write(cache_path(&feed.region), bytes).map_err(|e| e.to_string())
+    std::fs::write(cache_path(&feed.region, allowed), bytes).map_err(|e| e.to_string())
 }
