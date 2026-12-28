@@ -390,6 +390,8 @@
       r: (p.running || []).map((r) => [r.service_id, r.pid, r.started_at, r.last_active_at || 0]),
       a: p.active_player || null,
       f: !!p.fullscreen,
+      c: !!p.cinema,
+      k: !!p.peek,
     });
   }
 
@@ -589,9 +591,13 @@
     const activeId = activePlayerId();
     const active = !!activeId;
     const fullscreen = active && !!state.payload?.fullscreen;
+    const cinema = active && !fullscreen && !!state.payload?.cinema;
+    const peek = cinema && !!state.payload?.peek;
     const was = document.body.classList.contains("player-mode");
     document.body.classList.toggle("player-mode", active);
     document.body.classList.toggle("player-fullscreen", fullscreen);
+    document.body.classList.toggle("cinema-mode", cinema);
+    document.body.classList.toggle("cinema-peek", peek);
     const svc = activeId ? findService(activeId) : null;
     if (svc) {
       const tile = $("playerTile");
@@ -601,6 +607,30 @@
         $("playerName").textContent = svc.name;
       }
     }
+    const sub = $("playerSub");
+    if (sub) {
+      sub.textContent = fullscreen
+        ? "Fullscreen · Esc to return"
+        : cinema
+          ? (peek ? "Cinema mode · Esc to exit" : "Cinema mode")
+          : "Official site — inside StreamHub";
+    }
+    const cinemaBtn = $("playerCinema");
+    if (cinemaBtn) {
+      cinemaBtn.classList.toggle("is-on", cinema);
+      cinemaBtn.setAttribute("aria-pressed", cinema ? "true" : "false");
+      cinemaBtn.title = cinema ? "Exit cinema mode (Esc)" : "Cinema mode (hide the bar)";
+      cinemaBtn.setAttribute("aria-label", cinema ? "Exit cinema mode" : "Cinema mode");
+    }
+    const fsBtn = $("playerFullscreen");
+    if (fsBtn) {
+      fsBtn.title = fullscreen
+        ? "Exit fullscreen (F11 or Esc)"
+        : cinema
+          ? "Go fullscreen (F11)"
+          : "Play fullscreen (F11)";
+      fsBtn.setAttribute("aria-label", fullscreen ? "Exit fullscreen" : "Play fullscreen");
+    }
     renderPlayerTabs();
     updatePlayerAuth();
     const picker = $("playerPicker");
@@ -608,19 +638,31 @@
       if (!active) closeStripPicker(false);
       else renderStripPicker($("playerPickerSearch")?.value || "");
     }
-    const fsBtn = $("playerFullscreen");
-    if (fsBtn) {
-      fsBtn.title = fullscreen ? "Exit fullscreen (F11 or Esc)" : "Play fullscreen (F11)";
-      fsBtn.setAttribute("aria-label", fullscreen ? "Exit fullscreen" : "Play fullscreen");
+    // Announce playback-mode changes to screen readers once (not on every poll).
+    const modeKey = fullscreen ? "fullscreen" : cinema ? (peek ? "cinema-peek" : "cinema") : "windowed";
+    if (active && syncPlayerMode.lastAnnounce !== undefined && syncPlayerMode.lastAnnounce !== modeKey) {
+      const ann = $("modeAnnounce");
+      if (ann) {
+        ann.textContent = modeKey === "fullscreen"
+          ? "Fullscreen. Press Escape to return to the app window."
+          : modeKey === "cinema-peek"
+            ? "Cinema mode, controls visible. Press Escape to leave cinema mode."
+            : modeKey === "cinema"
+              ? "Cinema mode. Press Escape to show the controls."
+              : "Windowed playback. Press F11 for fullscreen.";
+      }
     }
-    if (active && (!was || syncPlayerMode.last !== activeId || syncPlayerMode.lastFs !== fullscreen)) {
+    syncPlayerMode.lastAnnounce = active ? modeKey : "";
+
+    const layoutKey = `${fullscreen ? 1 : 0}${cinema ? 1 : 0}${peek ? 1 : 0}`;
+    if (active && (!was || syncPlayerMode.last !== activeId || syncPlayerMode.lastLayout !== layoutKey)) {
       layoutPlayer();
       requestAnimationFrame(() => layoutPlayer());
       setTimeout(layoutPlayer, 200);
       setTimeout(layoutPlayer, 520);
     }
     syncPlayerMode.last = activeId;
-    syncPlayerMode.lastFs = fullscreen;
+    syncPlayerMode.lastLayout = layoutKey;
   }
 
   // Play the active tab across the entire screen (or come back). Rust makes
@@ -639,6 +681,26 @@
       setTimeout(layoutPlayer, 620);
     } catch (err) {
       toast(`<strong>Couldn&rsquo;t switch fullscreen.</strong> ${esc(String(err))}`, "error", 5000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // Cinema mode: video fills the app window with the bar and tabs hidden; the
+  // window stays a normal window. Hover the top edge to peek, Esc to return.
+  async function setCinema(enabled) {
+    if (!activePlayerId()) return;
+    const btn = $("playerCinema");
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke("set_player_cinema", { enabled: !!enabled });
+      applyPayload(next);
+      layoutPlayer();
+      requestAnimationFrame(() => layoutPlayer());
+      setTimeout(layoutPlayer, 220);
+      setTimeout(layoutPlayer, 520);
+    } catch (err) {
+      toast(`<strong>Couldn&rsquo;t switch cinema mode.</strong> ${esc(String(err))}`, "error", 5000);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1589,10 +1651,27 @@
     const autoName = browsers[0]?.name || "Microsoft Edge";
     const selectedBrowser = c.browser === "auto" || browsers.some((b) => b.key === c.browser) ? c.browser : "auto";
     const connected = allServices().filter((svc) => isSignedIn(svc.id) && !isHidden(svc.id));
+    const playMode = ["windowed", "cinema", "fullscreen"].includes(c.play_mode) ? c.play_mode : "cinema";
+    const playModeDesc = {
+      windowed: "The video plays below the bar and tabs in the app window. Nothing hides or takes over the screen automatically.",
+      cinema: "Hides the bar and tabs so the video fills the app window. Move the pointer to the top edge to peek at the controls, or press Esc to bring the bars back.",
+      fullscreen: "Goes fullscreen over the whole screen as soon as a video plays. Press Esc to return to the app window.",
+    }[playMode];
 
     root.innerHTML = `<div class="settings-body">
       <section class="settings-card">
-        <div class="settings-card-head"><span class="sc-icon">${icon("monitor")}</span><div><h2>Playback</h2><p>How players behave around each other.</p></div></div>
+        <div class="settings-card-head"><span class="sc-icon">${icon("monitor")}</span><div><h2>Playback</h2><p>What happens when a video plays, and how pop-out windows behave.</p></div></div>
+        <div class="set-row set-row-playmode">
+          <div class="set-info">
+            <h3>When a video starts</h3>
+            <p>${esc(playModeDesc)}</p>
+          </div>
+          <div class="set-control">
+            <div class="segmented" role="radiogroup" aria-label="When a video starts playing">
+              ${[["windowed", "Windowed"], ["cinema", "Cinema"], ["fullscreen", "Fullscreen"]].map(([v, l]) => `<button class="seg-btn ${playMode === v ? "is-active" : ""}" type="button" role="radio" aria-checked="${playMode === v}" tabindex="${playMode === v ? 0 : -1}" data-play-mode="${v}">${l}</button>`).join("")}
+            </div>
+          </div>
+        </div>
         <div class="set-row">
           <div class="set-info"><h3>Close pop-out players when opening another</h3><p>Opening a service closes any player that was popped out into a separate browser window. In-app tabs always stay open until you close them, so switching stays instant.</p></div>
           <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.auto_close_previous}" aria-label="Close pop-out players when opening another" data-flag="auto_close_previous"></button></div>
@@ -1691,6 +1770,27 @@
     root.querySelectorAll("[data-flag]").forEach((btn) => btn.addEventListener("click", () => {
       toggleFlag(btn.dataset.flag, btn.getAttribute("aria-checked") !== "true", btn);
     }));
+    const segBtns = [...root.querySelectorAll("[data-play-mode]")];
+    const choosePlayMode = async (mode, refocus = false) => {
+      if (!mode || mode === state.payload.config.play_mode) return;
+      try {
+        const next = await invoke("set_play_mode", { mode });
+        applyPayload(next);
+        if (refocus) root.querySelector(`[data-play-mode="${mode}"]`)?.focus();
+      } catch (err) {
+        toast(esc(String(err)), "error");
+      }
+    };
+    segBtns.forEach((btn, idx) => {
+      btn.addEventListener("click", () => choosePlayMode(btn.dataset.playMode));
+      btn.addEventListener("keydown", (ev) => {
+        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) return;
+        ev.preventDefault();
+        const dir = ev.key === "ArrowRight" || ev.key === "ArrowDown" ? 1 : -1;
+        const next = segBtns[(idx + dir + segBtns.length) % segBtns.length];
+        choosePlayMode(next.dataset.playMode, true);
+      });
+    });
     root.querySelectorAll("[data-reset-service]").forEach((btn) => btn.addEventListener("click", () => {
       const svc = findService(btn.dataset.resetService);
       if (svc) confirmResetService(svc);
@@ -2390,6 +2490,28 @@
     $("playerPopout")?.addEventListener("click", popOutPlayer);
     $("playerAuth")?.addEventListener("click", markSignedInFromBar);
     $("playerFullscreen")?.addEventListener("click", () => setFullscreen(!state.payload?.fullscreen));
+    $("playerCinema")?.addEventListener("click", () => setCinema(!state.payload?.cinema));
+
+    // In cinema mode the chrome is peeked open while the pointer is inside it.
+    // Moving the pointer down into the video (or out of the window) hides it
+    // again after a short beat so it never lingers.
+    let peekHideTimer = 0;
+    const cancelPeekHide = () => {
+      if (peekHideTimer) { clearTimeout(peekHideTimer); peekHideTimer = 0; }
+    };
+    const schedulePeekHide = () => {
+      if (!(state.payload?.cinema && state.payload?.peek)) return;
+      cancelPeekHide();
+      peekHideTimer = setTimeout(() => {
+        peekHideTimer = 0;
+        if (state.payload?.cinema && state.payload?.peek) {
+          invoke("set_cinema_peek", { show: false }).catch(() => {});
+        }
+      }, 360);
+    };
+    document.addEventListener("mouseleave", schedulePeekHide);
+    document.documentElement.addEventListener("mouseleave", schedulePeekHide);
+    document.addEventListener("mouseenter", cancelPeekHide);
     $("playerTabAdd")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const picker = $("playerPicker");
@@ -2448,6 +2570,11 @@
       if (ev.key === "F11" && activePlayerId()) {
         ev.preventDefault();
         setFullscreen(!state.payload?.fullscreen);
+        return;
+      }
+      if (ev.key === "Escape" && activePlayerId() && state.payload?.cinema) {
+        ev.preventDefault();
+        setCinema(false);
         return;
       }
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target?.tagName || "") || ev.target?.isContentEditable;
@@ -2540,6 +2667,9 @@
   async function init() {
     bindStatic();
     try { await tauri()?.event?.listen?.("close-requested", () => openCloseConfirmModal()); } catch (_) { /* ignore */ }
+    // The native side emits this when cinematic/fullscreen state changes or
+    // the chrome peeks open, so the surrounding UI refreshes immediately.
+    try { await tauri()?.event?.listen?.("player-chrome", () => { if (state.ready) pollOnce(); }); } catch (_) { /* ignore */ }
     try {
       const payload = await invoke("get_state");
       state.ready = true;

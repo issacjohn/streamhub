@@ -310,6 +310,7 @@ where
                 if text.starts_with("SHMETA:")
                     || text.starts_with("SHKEY:")
                     || text.starts_with("SHEVT:")
+                    || text.starts_with("SHHOVER:")
                 {
                     cb(text);
                 }

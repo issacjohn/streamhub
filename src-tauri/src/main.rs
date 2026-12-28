@@ -48,6 +48,7 @@ const PLAYER_INIT_SCRIPT: &str = r#"
   var wasPlaying = false;
   var suppressPlayUntil = 0;
   var appFs = false;
+  var peekReq = false;
 
   function post(msg) {
     try {
@@ -69,6 +70,10 @@ const PLAYER_INIT_SCRIPT: &str = r#"
         if (on) sessionStorage.setItem("__shAppFs", "1");
         else sessionStorage.removeItem("__shAppFs");
       } catch (e) {}
+    };
+
+    window.__shSetPeek = function (on) {
+      if (!on) peekReq = false;
     };
 
     window.__shHide = function () {
@@ -118,6 +123,17 @@ const PLAYER_INIT_SCRIPT: &str = r#"
         }
       } catch (e) {}
     }, true);
+
+    // Hovering the very top edge of the video in cinema mode peeks the bar and
+    // tabs back into view (the native side handles SHHOVER:top).
+    document.addEventListener("mousemove", function (ev) {
+      try {
+        if (!peekReq && window.__shActive && ev.clientY <= 3) {
+          peekReq = true;
+          post("SHHOVER:top");
+        }
+      } catch (e) {}
+    }, { passive: true, capture: true });
   }
 
   // ---- Auto-fullscreen when an unmuted video actually starts playing ----
@@ -301,6 +317,7 @@ const PLAYER_PAUSE_JS: &str = "(function(){try{if(window.__shHide)window.__shHid
 const PLAYER_RESUME_JS: &str = "(function(){try{if(window.__shShow)window.__shShow();}catch(e){}})();";
 const PLAYER_FS_ON_JS: &str = "(function(){try{if(window.__shSetAppFs)window.__shSetAppFs(true);}catch(e){}})();";
 const PLAYER_FS_OFF_JS: &str = "(function(){try{if(window.__shSetAppFs)window.__shSetAppFs(false);}catch(e){}})();";
+const PLAYER_PEEK_OFF_JS: &str = "(function(){try{if(window.__shSetPeek)window.__shSetPeek(false);}catch(e){}})();";
 
 // ---------------------------------------------------------------------------
 // Paths and small helpers
@@ -399,6 +416,9 @@ struct Config {
     last_played: Option<LastPlayed>,
     last_update_check: u64,
     skipped_version: String,
+    /// What happens when a video starts playing: "windowed", "cinema" (hide
+    /// the StreamHub chrome in the app window) or "fullscreen" (whole screen).
+    play_mode: String,
 }
 
 impl Default for Config {
@@ -424,6 +444,7 @@ impl Default for Config {
             last_played: None,
             last_update_check: 0,
             skipped_version: String::new(),
+            play_mode: "cinema".to_string(),
         }
     }
 }
@@ -445,6 +466,10 @@ fn load_config() -> Config {
     cfg.region = cfg.region.trim().to_uppercase();
     if !matches!(cfg.browser.as_str(), "auto" | "edge" | "chrome" | "brave") {
         cfg.browser = "auto".to_string();
+    }
+    cfg.play_mode = cfg.play_mode.trim().to_ascii_lowercase();
+    if !matches!(cfg.play_mode.as_str(), "windowed" | "cinema" | "fullscreen") {
+        cfg.play_mode = "cinema".to_string();
     }
     cfg.tmdb_key = cfg.tmdb_key.trim().to_string();
     // 0.1.x stored every opened service in `setup_done`. 0.2+ only counts
@@ -612,6 +637,12 @@ struct PlayerDeck {
     baseline_mb: f64,
     /// True while the active player fills the whole screen (no StreamHub chrome).
     fullscreen: bool,
+    /// Cinema mode: the active player fills the app window with the bar/tabs
+    /// hidden (the window itself stays normal — not monitor fullscreen).
+    cinema: bool,
+    /// While in cinema mode, true when the chrome is temporarily revealed by
+    /// hovering the top edge so the user can reach the bar/tabs with a mouse.
+    peek: bool,
     /// Whether the main window was maximized before entering fullscreen.
     was_maximized: bool,
 }
@@ -653,6 +684,8 @@ struct StatePayload {
     running: Vec<RunningInfo>,
     active_player: Option<String>,
     fullscreen: bool,
+    cinema: bool,
+    peek: bool,
     hub_memory_mb: f64,
     thumbnails: BTreeMap<String, u64>,
     browsers: Vec<BrowserInfo>,
@@ -712,6 +745,8 @@ fn build_payload(st: &AppState) -> StatePayload {
     let hub_only_mb = (((hub_tree_mb - external_total_mb - embedded_total_mb).max(0.0)) * 10.0).round() / 10.0;
     let active_player = deck.active.clone();
     let fullscreen = deck.fullscreen;
+    let cinema = deck.cinema;
+    let peek = deck.peek;
     drop(deck);
 
     // Thumbnail version map (service id -> file modified time in ms).
@@ -743,6 +778,8 @@ fn build_payload(st: &AppState) -> StatePayload {
         running,
         active_player,
         fullscreen,
+        cinema,
+        peek,
         hub_memory_mb: hub_only_mb,
         thumbnails,
         browsers: detect_browsers(),
@@ -865,21 +902,35 @@ fn bring_main_window(app: &AppHandle) {
 /// Place the active tab's webview below the StreamHub player chrome and keep
 /// every other tab loaded (same size) off-screen, clipped outside the window.
 /// Idle tabs stay alive so switching to them is instant.
+fn active_webview_label(st: &AppState) -> Option<String> {
+    let deck = st.deck.lock().unwrap();
+    deck.active.as_ref().and_then(|active| {
+        deck.tabs
+            .iter()
+            .find(|t| &t.service_id == active)
+            .map(|t| t.label.clone())
+    })
+}
+
 fn layout_player_webviews(app: &AppHandle, st: &AppState, size: Option<(f64, f64)>) {
     let tabs: Vec<PlayerTab>;
     let active: Option<String>;
-    let fullscreen: bool;
+    let cover_all: bool;
     {
         let deck = st.deck.lock().unwrap();
         tabs = deck.tabs.clone();
         active = deck.active.clone();
-        fullscreen = deck.fullscreen;
+        // Fullscreen always covers the whole window; cinema mode covers the
+        // app window except while the chrome is peeked open.
+        cover_all = deck.fullscreen || (deck.cinema && !deck.peek);
     }
+    let min_h = if cover_all {
+        140.0
+    } else {
+        140.0 + PLAYER_CHROME_HEIGHT
+    };
     let (w, h) = match size {
-        Some((w, h)) => (
-            w.max(320.0),
-            h.max(if fullscreen { 140.0 } else { 140.0 + PLAYER_CHROME_HEIGHT }),
-        ),
+        Some((w, h)) => (w.max(320.0), h.max(min_h)),
         None => {
             let Some(window) = app.get_window("main") else {
                 return;
@@ -888,20 +939,15 @@ fn layout_player_webviews(app: &AppHandle, st: &AppState, size: Option<(f64, f64
             match window.inner_size() {
                 Ok(inner) => {
                     let logical = inner.to_logical::<f64>(scale);
-                    (
-                        logical.width.max(320.0),
-                        logical
-                            .height
-                            .max(if fullscreen { 140.0 } else { 140.0 + PLAYER_CHROME_HEIGHT }),
-                    )
+                    (logical.width.max(320.0), logical.height.max(min_h))
                 }
                 Err(_) => return,
             }
         }
     };
-    // In fullscreen the active player covers the entire window (no player bar or
-    // tab strip); otherwise it sits below the 52 + 44 px chrome.
-    let (top, avail_h) = if fullscreen {
+    // Immersive playback covers the entire window (no player bar or tab strip);
+    // otherwise the player sits below the 52 + 44 px chrome.
+    let (top, avail_h) = if cover_all {
         (0.0, h.max(140.0))
     } else {
         (PLAYER_CHROME_HEIGHT, (h - PLAYER_CHROME_HEIGHT).max(140.0))
@@ -943,8 +989,13 @@ fn set_player_fullscreen_inner(app: &AppHandle, st: &AppState, enabled: bool) ->
         if enabled {
             deck.was_maximized = window.is_maximized().unwrap_or(false);
             deck.fullscreen = true;
+            // Fullscreen supersedes cinema mode.
+            deck.cinema = false;
+            deck.peek = false;
         } else {
             deck.fullscreen = false;
+            deck.cinema = false;
+            deck.peek = false;
             deck.was_maximized = false;
         }
     }
@@ -963,51 +1014,197 @@ fn set_player_fullscreen_inner(app: &AppHandle, st: &AppState, enabled: bool) ->
     }
     layout_player_webviews(app, st, None);
     // Keep keyboard focus (F11 / Esc) inside the visible player.
-    let active_label = {
-        let deck = st.deck.lock().unwrap();
-        deck.active.as_ref().and_then(|active| {
-            deck.tabs
-                .iter()
-                .find(|t| &t.service_id == active)
-                .map(|t| t.label.clone())
-        })
-    };
-    if let Some(label) = active_label {
+    if let Some(label) = active_webview_label(st) {
         if let Some(webview) = app.get_webview(&label) {
             let _ = webview.show();
             let _ = webview.set_focus();
             // Tell the page whether Esc/F11 currently belong to StreamHub's
-            // fullscreen mode (so they never leak through to the site).
+            // immersive mode (so they never leak through to the site).
             let _ = webview.eval(if enabled {
                 PLAYER_FS_ON_JS
             } else {
                 PLAYER_FS_OFF_JS
             });
+            let _ = webview.eval(PLAYER_PEEK_OFF_JS);
+        }
+    }
+    let _ = app.emit("player-chrome", ());
+    Ok(())
+}
+
+/// Cinema mode: the active player fills the whole app window with the player
+/// bar and tab strip hidden. The window itself stays a normal window, so the
+/// taskbar and Alt-Tab behave normally. Hovering the top edge peeks the chrome;
+/// Esc (or the ⛶ button) returns to the normal layout.
+fn set_player_cinema_inner(app: &AppHandle, st: &AppState, enabled: bool) -> Result<(), String> {
+    if enabled {
+        let (has_active, is_fullscreen) = {
+            let deck = st.deck.lock().unwrap();
+            (deck.active.is_some(), deck.fullscreen)
+        };
+        if !has_active {
+            return Err("Open a service first, then enter cinema mode.".to_string());
+        }
+        if is_fullscreen {
+            return Ok(());
+        }
+        let changed = {
+            let mut deck = st.deck.lock().unwrap();
+            if deck.cinema && !deck.peek {
+                false
+            } else {
+                deck.cinema = true;
+                deck.peek = false;
+                true
+            }
+        };
+        if changed {
+            layout_player_webviews(app, st, None);
+            if let Some(label) = active_webview_label(st) {
+                if let Some(webview) = app.get_webview(&label) {
+                    let _ = webview.set_focus();
+                    let _ = webview.eval(PLAYER_FS_ON_JS);
+                    let _ = webview.eval(PLAYER_PEEK_OFF_JS);
+                }
+            }
+            let _ = app.emit("player-chrome", ());
+        }
+    } else {
+        let changed = {
+            let mut deck = st.deck.lock().unwrap();
+            if deck.cinema || deck.peek {
+                deck.cinema = false;
+                deck.peek = false;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            layout_player_webviews(app, st, None);
+            if let Some(label) = active_webview_label(st) {
+                if let Some(webview) = app.get_webview(&label) {
+                    let _ = webview.eval(PLAYER_FS_OFF_JS);
+                    let _ = webview.eval(PLAYER_PEEK_OFF_JS);
+                }
+            }
+            let _ = app.emit("player-chrome", ());
         }
     }
     Ok(())
 }
 
-fn exit_fullscreen_if_needed(app: &AppHandle, st: &AppState) {
-    if st.deck.lock().unwrap().fullscreen {
+fn set_cinema_peek_inner(app: &AppHandle, st: &AppState, show: bool) -> Result<(), String> {
+    let changed = {
+        let mut deck = st.deck.lock().unwrap();
+        if !deck.cinema || deck.fullscreen || deck.peek == show {
+            false
+        } else {
+            deck.peek = show;
+            true
+        }
+    };
+    if !changed {
+        return Ok(());
+    }
+    layout_player_webviews(app, st, None);
+    if !show {
+        // Let the page ask for the chrome again the next time the pointer hits
+        // the top edge.
+        if let Some(label) = active_webview_label(st) {
+            if let Some(webview) = app.get_webview(&label) {
+                let _ = webview.eval(PLAYER_PEEK_OFF_JS);
+            }
+        }
+    }
+    let _ = app.emit("player-chrome", ());
+    Ok(())
+}
+
+/// Leave whichever immersive mode is active (fullscreen or cinema) and return
+/// to the normal app window with the bar and tabs visible.
+fn exit_immersive_inner(app: &AppHandle, st: &AppState) {
+    let (fullscreen, cinema, peek) = {
+        let deck = st.deck.lock().unwrap();
+        (deck.fullscreen, deck.cinema, deck.peek)
+    };
+    if fullscreen {
         let _ = set_player_fullscreen_inner(app, st, false);
+    } else if cinema || peek {
+        {
+            let mut deck = st.deck.lock().unwrap();
+            deck.cinema = false;
+            deck.peek = false;
+        }
+        layout_player_webviews(app, st, None);
+        if let Some(label) = active_webview_label(st) {
+            if let Some(webview) = app.get_webview(&label) {
+                let _ = webview.eval(PLAYER_FS_OFF_JS);
+                let _ = webview.eval(PLAYER_PEEK_OFF_JS);
+            }
+        }
+        let _ = app.emit("player-chrome", ());
+    }
+}
+
+fn exit_immersive_if_needed(app: &AppHandle, st: &AppState) {
+    let (fullscreen, cinema, peek) = {
+        let deck = st.deck.lock().unwrap();
+        (deck.fullscreen, deck.cinema, deck.peek)
+    };
+    if fullscreen || cinema || peek {
+        exit_immersive_inner(app, st);
     }
 }
 
 fn handle_player_key(app: &AppHandle, st: &AppState, key: &str) {
-    // In fullscreen there is no StreamHub chrome, so F11 and Esc bring it back.
-    debug_log(&format!("key {key} fullscreen={}", st.deck.lock().unwrap().fullscreen));
-    if key != "F11" && key != "Escape" {
-        return;
-    }
-    if !st.deck.lock().unwrap().fullscreen {
-        return;
-    }
+    // In fullscreen / cinema mode there is no StreamHub chrome, so Esc brings
+    // back the normal app window and F11 goes fullscreen (or leaves it).
+    let (fullscreen, cinema, has_active) = {
+        let deck = st.deck.lock().unwrap();
+        (deck.fullscreen, deck.cinema, deck.active.is_some())
+    };
+    debug_log(&format!(
+        "key {key} fullscreen={fullscreen} cinema={cinema}"
+    ));
     let app2 = app.clone();
     let st2 = st.clone();
-    std::thread::spawn(move || {
-        let _ = set_player_fullscreen_inner(&app2, &st2, false);
-    });
+    match key {
+        "Escape" => {
+            if fullscreen || cinema {
+                std::thread::spawn(move || exit_immersive_inner(&app2, &st2));
+            }
+        }
+        "F11" => {
+            if fullscreen {
+                std::thread::spawn(move || {
+                    let _ = set_player_fullscreen_inner(&app2, &st2, false);
+                });
+            } else if cinema {
+                std::thread::spawn(move || {
+                    let _ = set_player_fullscreen_inner(&app2, &st2, true);
+                });
+            } else if has_active {
+                std::thread::spawn(move || {
+                    let _ = set_player_fullscreen_inner(&app2, &st2, true);
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_player_hover(app: &AppHandle, st: &AppState, service_id: &str, hover: &str) {
+    if hover != "top" {
+        return;
+    }
+    let can_peek = {
+        let deck = st.deck.lock().unwrap();
+        deck.active.as_deref() == Some(service_id) && deck.cinema && !deck.fullscreen && !deck.peek
+    };
+    if can_peek {
+        let _ = set_cinema_peek_inner(app, st, true);
+    }
 }
 
 fn pause_webview(app: &AppHandle, label: &str) {
@@ -1047,6 +1244,14 @@ fn present_active_tab(app: &AppHandle, st: &AppState) {
 /// Switch to an open player tab. Pauses the previously visible tab first so two
 /// services never play audio over each other.
 fn activate_tab(app: &AppHandle, st: &AppState, service_id: &str) -> Result<(), String> {
+    // Switching tabs leaves immersive playback so the tab strip is visible.
+    let switching = {
+        let deck = st.deck.lock().unwrap();
+        deck.active.as_deref() != Some(service_id)
+    };
+    if switching {
+        exit_immersive_if_needed(app, st);
+    }
     let prev_label: Option<String>;
     let target_label: String;
     {
@@ -1090,7 +1295,7 @@ fn activate_tab(app: &AppHandle, st: &AppState, service_id: &str) -> Result<(), 
 /// Return to the hub while keeping every open player tab loaded in the
 /// background (paused), so picking any of them up again is instant.
 fn park_players_inner(app: &AppHandle, st: &AppState) {
-    exit_fullscreen_if_needed(app, st);
+    exit_immersive_if_needed(app, st);
     let prev = st.deck.lock().unwrap().active.take();
     let Some(prev) = prev else {
         return;
@@ -1164,7 +1369,7 @@ fn close_player_tab_inner(app: &AppHandle, st: &AppState, service_id: &str) {
             let _ = webview.close();
         }
         if was_active {
-            exit_fullscreen_if_needed(app, st);
+            exit_immersive_if_needed(app, st);
             if next_active.is_some() {
                 present_active_tab(app, st);
             } else {
@@ -1195,7 +1400,7 @@ fn stop_all_players(app: &AppHandle, st: &AppState) {
     // If the app stays open (for example "Reset all sign-ins"), leave fullscreen
     // first so the hub isn't left in a borderless window.
     if !st.allow_exit.load(Ordering::SeqCst) {
-        exit_fullscreen_if_needed(app, st);
+        exit_immersive_if_needed(app, st);
     }
     let tabs: Vec<(String, String)> = {
         let deck = st.deck.lock().unwrap();
@@ -1344,20 +1549,30 @@ fn handle_player_message(app: &AppHandle, st: &AppState, service_id: &str, raw: 
         handle_player_meta(st, service_id, meta);
     } else if let Some(key) = raw.strip_prefix("SHKEY:") {
         handle_player_key(app, st, key);
+    } else if let Some(hover) = raw.strip_prefix("SHHOVER:") {
+        handle_player_hover(app, st, service_id, hover);
     } else if raw == "SHEVT:play" {
         handle_player_play(app, st, service_id);
     }
 }
 
-/// Auto-fullscreen: an unmuted video actually started playing in the active
-/// tab. Enter fullscreen automatically; after Esc leaves fullscreen, the next
-/// play enters it again.
+/// A video actually started playing in the active tab. Apply the user's
+/// "When a video starts" preference: stay windowed, enter cinema mode (hide
+/// the app chrome) or go fullscreen. After Esc leaves immersive playback the
+/// next play enters it again.
 fn handle_player_play(app: &AppHandle, st: &AppState, service_id: &str) {
-    let should_enter = {
+    let mode = st.config.lock().unwrap().play_mode.clone();
+    let (is_active, immersive) = {
         let deck = st.deck.lock().unwrap();
-        deck.active.as_deref() == Some(service_id) && !deck.fullscreen
+        (
+            deck.active.as_deref() == Some(service_id),
+            deck.fullscreen || (deck.cinema && !deck.peek),
+        )
     };
-    debug_log(&format!("play service={service_id} should_enter={should_enter}"));
+    let should_enter = is_active && !immersive && mode != "windowed";
+    debug_log(&format!(
+        "play service={service_id} mode={mode} should_enter={should_enter}"
+    ));
     if !should_enter {
         return;
     }
@@ -1367,16 +1582,22 @@ fn handle_player_play(app: &AppHandle, st: &AppState, service_id: &str) {
     std::thread::spawn(move || {
         let still = {
             let deck = st2.deck.lock().unwrap();
-            deck.active.as_deref() == Some(sid.as_str()) && !deck.fullscreen
+            let immersive = deck.fullscreen || (deck.cinema && !deck.peek);
+            deck.active.as_deref() == Some(sid.as_str()) && !immersive
         };
-        if still {
-            match set_player_fullscreen_inner(&app2, &st2, true) {
-                Ok(()) => debug_log("auto-fullscreen entered ok"),
-                Err(e) => debug_log(&format!("auto-fullscreen error: {e}")),
-            }
-        } else {
-            debug_log("auto-fullscreen skipped (state changed)");
+        if !still {
+            debug_log("auto immersive skipped (state changed)");
+            return;
         }
+        let mode_now = st2.config.lock().unwrap().play_mode.clone();
+        let res = if mode_now == "fullscreen" {
+            set_player_fullscreen_inner(&app2, &st2, true)
+        } else if mode_now == "cinema" {
+            set_player_cinema_inner(&app2, &st2, true)
+        } else {
+            Ok(())
+        };
+        debug_log(&format!("auto immersive mode={mode_now} -> {:?}", res));
     });
 }
 
@@ -2818,6 +3039,54 @@ async fn set_player_fullscreen(
     Ok(build_payload(&st))
 }
 
+/// Enter/leave cinema mode (active player fills the app window, chrome hidden).
+#[tauri::command]
+async fn set_player_cinema(
+    enabled: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || set_player_cinema_inner(&app2, &st2, enabled))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(build_payload(&st))
+}
+
+/// Temporarily reveal/hide the chrome while in cinema mode (hover peek).
+#[tauri::command]
+async fn set_cinema_peek(
+    show: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || set_cinema_peek_inner(&app2, &st2, show))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+/// Choose what happens when a video starts: "windowed", "cinema" or "fullscreen".
+#[tauri::command]
+fn set_play_mode(mode: String, state: State<'_, AppState>) -> Result<StatePayload, String> {
+    let st = state.inner();
+    let mode = mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "windowed" | "cinema" | "fullscreen") {
+        return Err("Unknown playback option.".to_string());
+    }
+    {
+        let mut cfg = st.config.lock().unwrap();
+        cfg.play_mode = mode;
+        save_config(&cfg)?;
+    }
+    Ok(build_payload(st))
+}
+
 #[tauri::command]
 async fn focus_player(
     id: String,
@@ -3006,6 +3275,9 @@ fn main() {
             pop_out_player,
             layout_player,
             set_player_fullscreen,
+            set_player_cinema,
+            set_cinema_peek,
+            set_play_mode,
             stop_player,
             close_player_tab,
             close_player_tabs,
