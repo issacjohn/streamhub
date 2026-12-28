@@ -307,7 +307,10 @@ where
                     args.TryGetWebMessageAsString(&mut pw)?;
                 }
                 let text = CoTaskMemPWSTR::from(pw).to_string();
-                if text.starts_with("SHMETA:") || text.starts_with("SHKEY:") {
+                if text.starts_with("SHMETA:")
+                    || text.starts_with("SHKEY:")
+                    || text.starts_with("SHEVT:")
+                {
                     cb(text);
                 }
             }

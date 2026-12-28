@@ -43,7 +43,20 @@ const PLAYER_INIT_SCRIPT: &str = r#"
   window.__streamhubInjected = true;
   var lastSig = "";
   var wasPlaying = false;
+  var suppressPlayUntil = 0;
+  var appFs = false;
+  try { appFs = sessionStorage.getItem("__shAppFs") === "1"; } catch (e) {}
   window.__shActive = true;
+
+  // The native side calls this when the app enters/leaves fullscreen, so Esc
+  // and F11 belong to StreamHub while fullscreen and never reach the site.
+  window.__shSetAppFs = function (on) {
+    appFs = !!on;
+    try {
+      if (on) sessionStorage.setItem("__shAppFs", "1");
+      else sessionStorage.removeItem("__shAppFs");
+    } catch (e) {}
+  };
 
   window.__shHide = function () {
     try {
@@ -65,6 +78,8 @@ const PLAYER_INIT_SCRIPT: &str = r#"
       window.__shActive = true;
       if (!wasPlaying) return;
       wasPlaying = false;
+      // Resuming after a tab switch is not a user "play" -> stay windowed.
+      suppressPlayUntil = Date.now() + 1800;
       var nodes = document.querySelectorAll("video");
       for (var i = 0; i < nodes.length; i++) {
         var m = nodes[i];
@@ -79,10 +94,35 @@ const PLAYER_INIT_SCRIPT: &str = r#"
   window.addEventListener("keydown", function (ev) {
     try {
       if (ev.key === "F11" || ev.key === "Escape") {
+        if (appFs) {
+          // In-app fullscreen: Esc / F11 only leave fullscreen, never the player.
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
         if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
           window.chrome.webview.postMessage("SHKEY:" + ev.key);
         }
       }
+    } catch (e) {}
+  }, true);
+
+  // Auto-fullscreen: when an unmuted video actually starts playing (a real
+  // play, not a muted preview or our own tab-resume), ask the host to enter
+  // fullscreen. After Esc leaves fullscreen, playing again enters it again.
+  document.addEventListener("play", function (ev) {
+    try {
+      var m = ev.target;
+      if (!m || (m.tagName !== "VIDEO" && m.tagName !== "AUDIO")) return;
+      if (m.muted || m.volume === 0) return;
+      if (Date.now() < suppressPlayUntil) return;
+      setTimeout(function () {
+        try {
+          if (m.paused || m.ended) return;
+          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+            window.chrome.webview.postMessage("SHEVT:play");
+          }
+        } catch (e) {}
+      }, 200);
     } catch (e) {}
   }, true);
 
@@ -175,6 +215,8 @@ const PLAYER_INIT_SCRIPT: &str = r#"
 
 const PLAYER_PAUSE_JS: &str = "(function(){try{if(window.__shHide)window.__shHide();}catch(e){}})();";
 const PLAYER_RESUME_JS: &str = "(function(){try{if(window.__shShow)window.__shShow();}catch(e){}})();";
+const PLAYER_FS_ON_JS: &str = "(function(){try{if(window.__shSetAppFs)window.__shSetAppFs(true);}catch(e){}})();";
+const PLAYER_FS_OFF_JS: &str = "(function(){try{if(window.__shSetAppFs)window.__shSetAppFs(false);}catch(e){}})();";
 
 // ---------------------------------------------------------------------------
 // Paths and small helpers
@@ -837,6 +879,13 @@ fn set_player_fullscreen_inner(app: &AppHandle, st: &AppState, enabled: bool) ->
         if let Some(webview) = app.get_webview(&label) {
             let _ = webview.show();
             let _ = webview.set_focus();
+            // Tell the page whether Esc/F11 currently belong to StreamHub's
+            // fullscreen mode (so they never leak through to the site).
+            let _ = webview.eval(if enabled {
+                PLAYER_FS_ON_JS
+            } else {
+                PLAYER_FS_OFF_JS
+            });
         }
     }
     Ok(())
@@ -1195,7 +1244,34 @@ fn handle_player_message(app: &AppHandle, st: &AppState, service_id: &str, raw: 
         handle_player_meta(st, service_id, meta);
     } else if let Some(key) = raw.strip_prefix("SHKEY:") {
         handle_player_key(app, st, key);
+    } else if raw == "SHEVT:play" {
+        handle_player_play(app, st, service_id);
     }
+}
+
+/// Auto-fullscreen: an unmuted video actually started playing in the active
+/// tab. Enter fullscreen automatically; after Esc leaves fullscreen, the next
+/// play enters it again.
+fn handle_player_play(app: &AppHandle, st: &AppState, service_id: &str) {
+    let should_enter = {
+        let deck = st.deck.lock().unwrap();
+        deck.active.as_deref() == Some(service_id) && !deck.fullscreen
+    };
+    if !should_enter {
+        return;
+    }
+    let app2 = app.clone();
+    let st2 = st.clone();
+    let sid = service_id.to_string();
+    std::thread::spawn(move || {
+        let still = {
+            let deck = st2.deck.lock().unwrap();
+            deck.active.as_deref() == Some(sid.as_str()) && !deck.fullscreen
+        };
+        if still {
+            let _ = set_player_fullscreen_inner(&app2, &st2, true);
+        }
+    });
 }
 
 /// Handle Media Session metadata posted by an embedded player page: remember

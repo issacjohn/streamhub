@@ -18,7 +18,7 @@ StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, 
 |---|---|
 | Installer or portable exe | Per-user Setup (no admin): Start Menu + desktop shortcuts, Apps & Features uninstaller, or just run the single self-contained `StreamHub.exe` |
 | Everything opens inside StreamHub | Official site loads in an embedded WebView2 player below the player bar — no extra app window |
-| Fullscreen playback | One click (or F11) plays the active service across the entire screen with no StreamHub chrome; F11 or Esc brings the bar and tabs back |
+| Fullscreen playback | Playing a video automatically goes fullscreen inside the app; Esc brings the bar and tabs back without leaving the player, and pressing play again goes fullscreen again |
 | Update prompt at launch | Every time StreamHub opens it checks GitHub Releases and asks whether to download the update or ignore that version |
 | Instant service tabs | Open players stay loaded in tabs at the top; switching is a show/hide swap (about 40–50 ms) with no reload |
 | Sign in once, stay signed in | Persistent WebView2 profile per service under `%LOCALAPPDATA%\StreamHub\embedded\<service>` |
@@ -83,13 +83,13 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 ## Install
 
-**Installer (recommended):** download **`StreamHub-Setup-0.2.2.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
+**Installer (recommended):** download **`StreamHub-Setup-0.2.3.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
 
 - App: `%LOCALAPPDATA%\Programs\StreamHub\StreamHub.exe`
 - Shortcuts: Start Menu → StreamHub, and a Desktop shortcut (optional in the wizard)
 - Uninstall: Windows Settings → Apps → StreamHub (or Start Menu → Uninstall StreamHub). Your sign-ins and settings in `%APPDATA%\StreamHub` / `%LOCALAPPDATA%\StreamHub` are kept if you reinstall later.
 
-**Portable:** prefer no installer? Download **`StreamHub_0.2.2_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
+**Portable:** prefer no installer? Download **`StreamHub_0.2.3_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
 
 **First run:** pick a service on Home (or Manage → Add a subscription). Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
@@ -110,7 +110,7 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 | **← StreamHub** | Parks the player and returns to the hub. Every open tab stays loaded (paused, off-screen), so the Home card shows **Back to …** and picking it up again is instant |
 | **Tabs** | One tab per open service, with its logo, the current video name and the service name. Click to switch instantly; **×** closes that tab and frees its WebView2 |
 | **+ Open service** | Switches the tab strip into a search-and-pick row: connected services first, open tabs marked green, connected ones gold. Pick one to switch instantly or start a new tab. **Esc** returns to tabs. Mouse wheel scrolls long tab rows |
-| **Fullscreen** (⛶ button or **F11**) | Plays the active service across the entire screen — the window goes borderless fullscreen (covering the taskbar) and the player fills it with no StreamHub chrome. Press **F11** or **Esc** inside the player page to come back; the window returns to its previous size and the bar + tabs reappear |
+| **Fullscreen** (⛶ button, **F11**, or automatic) | **Playing a video automatically takes the active service fullscreen** — the same in-app tab keeps playing (no pop-out, no reload) while the window goes borderless fullscreen over the whole screen with no StreamHub chrome. Press **Esc** (or **F11**) to come back to the normal window with the bar and tabs: Esc only leaves fullscreen and never reaches the site, so you stay in the app on the same page. Press play again to go fullscreen again. You can also toggle manually with the ⛶ button or F11. Muted/hover previews and resuming after a tab switch don't trigger it |
 | **Connected / I'm signed in** | Automatic login status for the active tab; click **I'm signed in** if an unusual popup/QR/modal sign-in wasn't detected automatically |
 | **Memory pill** | Live private memory for StreamHub + all embedded players |
 | **↗ Pop-out** | Troubleshooting fallback: opens the active service in a separate Edge/Chrome app window. Pop-out uses its own profile folder, separate from the in-app player profile |
@@ -183,6 +183,7 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 - **Pop-out fallback:** Edge/Chrome `--app` mode with a separate `profiles\<engine>\<service>` directory and the existing process-tree stop/focus helpers.
 - **Packaging (single exe, no side-by-side DLL):** MSVC builds link `WebView2LoaderStatic.lib` statically. GNU-toolchain builds normally import `WebView2Loader.dll`, so `src/wv2loader.rs` defines the five WebView2 loader entry points itself, embeds Microsoft's x64 loader in the executable (`src-tauri/resources/WebView2Loader.dll`), extracts it once to `%LOCALAPPDATA%\StreamHub\runtime\WebView2Loader.dll`, loads it with `LoadLibraryW` and forwards calls. The final exe has no `WebView2Loader.dll` import.
 - **Fullscreen:** `set_player_fullscreen` puts the main window into borderless fullscreen, moves the active player webview to (0, 0) at full window size and hides the chrome underneath it. The injected page script listens for **F11** / **Esc** in the capture phase and posts `SHKEY:<key>` over the same web message channel; Rust leaves fullscreen, restores the previous maximized state if needed and lays the tab back out below the 52 + 44 px bars. Parking, closing the active tab or resetting sessions also leaves fullscreen first.
+- **Auto-fullscreen on play:** the injected script listens for capture-phase `play` events on `<video>`/`<audio>`. When an unmuted media element is actually playing (not a muted preview, and not the script's own resume on tab switch), it posts `SHEVT:play`; Rust enters fullscreen only if that message came from the active tab. While fullscreen, the host marks the page (`__shSetAppFs`, mirrored in `sessionStorage`) so the script swallows Esc/F11 before the site sees them — leaving fullscreen never navigates away from the player. The next play event after Esc enters fullscreen again.
 - **Launch update check:** `background_update_check` runs ~1.6 s after startup on every launch (when **Check automatically at launch** is on) instead of once per 24 h. The existing update dialog appears as soon as the poll returns a newer version that isn't in `skipped_version`; **Ignore this version** stores `skipped_version`, **Later** asks again next launch.
 - **Updates:** checks GitHub Releases, verifies semantic version, downloads the Windows x64 exe, writes a PowerShell swap/relaunch helper, exits, replaces the exe and relaunches.
 
