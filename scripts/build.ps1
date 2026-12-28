@@ -46,25 +46,29 @@ try {
 
   New-Item -ItemType Directory -Force -Path $dist | Out-Null
   $exe = Join-Path $targetDir 'release\StreamHub.exe'
-  $dll = Join-Path $targetDir 'release\WebView2Loader.dll'
   if (-not (Test-Path $exe)) { throw "Build finished but $exe was not found." }
-  if (-not (Test-Path $dll)) { throw "Build finished but $dll was not found." }
   $distExe = Join-Path $dist 'StreamHub.exe'
-  $distDll = Join-Path $dist 'WebView2Loader.dll'
   Copy-Item -LiteralPath $exe -Destination $distExe -Force
-  Copy-Item -LiteralPath $dll -Destination $distDll -Force
 
-  # Portable zip for manual installs (exe + WebView2Loader.dll side by side).
+  # StreamHub.exe is self-contained: the WebView2 loader is embedded in the exe
+  # and extracted to %LOCALAPPDATA%\StreamHub\runtime at first launch. The DLL
+  # is still copied to dist as a separate release asset so older installs
+  # (0.1.x / 0.2.0) whose updater expects a WebView2Loader.dll asset can update.
+  $dll = Join-Path $root 'src-tauri\resources\WebView2Loader.dll'
+  $distDll = Join-Path $dist 'WebView2Loader.dll'
+  if (Test-Path $dll) { Copy-Item -LiteralPath $dll -Destination $distDll -Force }
+
+  # Portable zip for manual installs: just StreamHub.exe.
   $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
   $zipName = "StreamHub_{0}_windows_x64.zip" -f $conf.version
   $zipPath = Join-Path $dist $zipName
   if (Test-Path $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-  Compress-Archive -LiteralPath $distExe, $distDll -DestinationPath $zipPath -CompressionLevel Optimal
+  Compress-Archive -LiteralPath $distExe -DestinationPath $zipPath -CompressionLevel Optimal
 
   $item = Get-Item $distExe
   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $item.FullName).Hash.ToLower()
   Write-Host ("Built {0} ({1:N1} MB)" -f $item.FullName, ($item.Length / 1MB)) -ForegroundColor Green
-  Write-Host ("      {0} ({1:N0} KB) + {2}" -f $distDll, ((Get-Item $distDll).Length / 1KB), (Split-Path -Leaf $zipPath))
+  Write-Host ("      self-contained exe + {0}" -f (Split-Path -Leaf $zipPath))
   Write-Host "SHA256 $hash"
 }
 finally {

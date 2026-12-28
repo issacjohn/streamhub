@@ -4,7 +4,7 @@ StreamHub bundles the following open-source assets:
 
 - **Inter** — Copyright The Inter Project Authors. Licensed under the SIL Open Font License 1.1 (`ui/fonts/OFL-Inter.txt`). Used everywhere in the interface as the open-source match for Apple TV's SF Pro-style typography. (Apple's SF Pro itself is not redistributable in third-party apps.)
 
-StreamHub's portable build ships **`WebView2Loader.dll`**, the native loader from Microsoft's WebView2 SDK, redistributed alongside the app under the Microsoft WebView2 SDK license to load the system WebView2 runtime.
+StreamHub embeds **`WebView2Loader.dll`**, the native loader from Microsoft's WebView2 SDK, inside `StreamHub.exe` (and unpacks it to `%LOCALAPPDATA%\StreamHub\runtime\WebView2Loader.dll` at launch) under the Microsoft WebView2 SDK license to load the system WebView2 runtime. The same file is also published as a release asset so older StreamHub versions can update.
 
 StreamHub uses the following services at runtime, under their own terms:
 

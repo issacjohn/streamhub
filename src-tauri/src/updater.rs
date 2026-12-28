@@ -18,15 +18,11 @@ pub struct ReleaseInfo {
     pub published_at: String,
     pub asset_url: Option<String>,
     pub asset_name: Option<String>,
-    /// Microsoft's WebView2 loader DLL. GNU-toolchain builds link it
-    /// dynamically, so updates ship it next to the executable.
-    pub dll_url: Option<String>,
 }
 
 pub struct PreparedUpdate {
     pub script: PathBuf,
     pub new_exe: PathBuf,
-    pub new_dll: PathBuf,
     pub log: PathBuf,
 }
 
@@ -92,18 +88,7 @@ pub fn check_latest(repo: &str, current_version: &str) -> Result<Option<ReleaseI
 
     let mut asset_url = None;
     let mut asset_name = None;
-    let mut dll_url = None;
     if let Some(assets) = value.get("assets").and_then(|v| v.as_array()) {
-        for asset in assets {
-            let Some(name) = asset.get("name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if name.eq_ignore_ascii_case("WebView2Loader.dll") {
-                if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
-                    dll_url = Some(url.to_string());
-                }
-            }
-        }
         // Prefer an explicit Windows x64 portable executable, then any .exe.
         let pick = assets
             .iter()
@@ -154,7 +139,6 @@ pub fn check_latest(repo: &str, current_version: &str) -> Result<Option<ReleaseI
             .to_string(),
         asset_url,
         asset_name,
-        dll_url,
     }))
 }
 
@@ -162,8 +146,6 @@ const APPLY_SCRIPT: &str = r#"param(
   [int]$OldPid,
   [string]$NewExe,
   [string]$TargetExe,
-  [string]$NewDll,
-  [string]$TargetDll,
   [string]$Log
 )
 $ErrorActionPreference = 'Stop'
@@ -187,8 +169,6 @@ try {
   Write-Log "waiting for pid $OldPid"
   try { Wait-Process -Id $OldPid -Timeout 25 -ErrorAction SilentlyContinue } catch {}
   Start-Sleep -Milliseconds 900
-  if (-not (Copy-WithRetry $NewDll $TargetDll)) { throw "Could not replace WebView2Loader.dll" }
-  Write-Log "replaced $TargetDll"
   if (-not (Copy-WithRetry $NewExe $TargetExe)) { throw "Could not replace StreamHub.exe" }
   Write-Log "replaced $TargetExe"
   Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)
@@ -204,15 +184,14 @@ try {
 "#;
 
 /// Download the release executable and write the swap/relaunch helper script.
+/// StreamHub.exe is self-contained (the WebView2 loader is embedded), so only
+/// the exe is downloaded and replaced.
 pub fn prepare_update(release: &ReleaseInfo) -> Result<PreparedUpdate, String> {
     let Some(asset_url) = release.asset_url.as_deref() else {
         return Err("This release doesn't include a Windows updater file yet. Use the release page link instead.".to_string());
     };
-    let Some(dll_url) = release.dll_url.as_deref() else {
-        return Err("This release is missing WebView2Loader.dll, so it can't be installed automatically. Use the release page link instead.".to_string());
-    };
-    if !asset_url.starts_with("https://") || !dll_url.starts_with("https://") {
-        return Err("The release download links are not secure (https).".to_string());
+    if !asset_url.starts_with("https://") {
+        return Err("The release download link is not secure (https).".to_string());
     }
     let dir = updates_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the updates folder: {e}"))?;
@@ -221,7 +200,9 @@ pub fn prepare_update(release: &ReleaseInfo) -> Result<PreparedUpdate, String> {
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_lowercase();
-            if name.starts_with("streamhub-") && (name.ends_with(".exe") || name.ends_with(".dll")) {
+            if name.starts_with("streamhub-")
+                && (name.ends_with(".exe") || name.ends_with(".dll"))
+            {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -235,21 +216,12 @@ pub fn prepare_update(release: &ReleaseInfo) -> Result<PreparedUpdate, String> {
         return Err("The downloaded update file looks incomplete. Please try again.".to_string());
     }
 
-    let new_dll = dir.join(format!("WebView2Loader-{}.dll", release.version));
-    let dll_bytes = net::download(dll_url, &new_dll, 120)
-        .map_err(|e| format!("Could not download the WebView2 loader DLL: {e}"))?;
-    if dll_bytes < 50_000 || dll_bytes > 2_000_000 {
-        let _ = std::fs::remove_file(&new_dll);
-        return Err("The downloaded WebView2 loader DLL looks wrong. Please try again.".to_string());
-    }
-
     let script = dir.join("apply-update.ps1");
     std::fs::write(&script, APPLY_SCRIPT).map_err(|e| format!("Could not write the update helper: {e}"))?;
     let log = dir.join("update.log");
     Ok(PreparedUpdate {
         script,
         new_exe,
-        new_dll,
         log,
     })
 }

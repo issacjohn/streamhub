@@ -80,16 +80,14 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 ## Install
 
-1. Download **`StreamHub_0.2.0_windows_x64.zip`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) (asset: `releases/latest/download/StreamHub_0.2.0_windows_x64.zip`).
-2. Extract the zip into any writable folder, for example `C:\Users\<you>\Apps\StreamHub\`. It contains two files that must stay together:
-   - `StreamHub.exe` — the app
-   - `WebView2Loader.dll` — Microsoft's WebView2 loader, required by the GNU-toolchain build
-3. Run `StreamHub.exe`. Portable — no installer, no admin rights.
+1. Download **`StreamHub_0.2.1_windows_x64.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) — or the zip (`releases/latest/download/StreamHub_0.2.1_windows_x64.zip`). It's a **single self-contained exe**; no installer, no separate DLL.
+2. Put `StreamHub.exe` in any writable folder, for example `C:\Users\<you>\Apps\StreamHub\`.
+3. Run `StreamHub.exe`. Portable — no admin rights. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
 4. Pick a service on Home. Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
 **Requirements:** Windows 10 or 11 (x64), the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and with current Edge installs), and internet access. For the optional pop-out fallback, Microsoft Edge (recommended), Google Chrome or Brave is also used.
 
-> **Updating:** keep both files together in a writable folder. The updater downloads the new exe and `WebView2Loader.dll`, waits for StreamHub to exit, replaces both and relaunches. Your settings and signed-in profiles are untouched.
+> **Updating:** keep `StreamHub.exe` in a writable folder. The updater downloads the new exe, waits for StreamHub to exit, replaces it and relaunches. Your settings, open-tab state on disk and signed-in profiles are untouched. (Releases still publish `WebView2Loader.dll` so installs from 0.1.x / 0.2.0 can update; the 0.2.1+ exe doesn't need it next to it.)
 
 ---
 
@@ -174,7 +172,8 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 - **Media Session capture (`PLAYER_INIT_SCRIPT` + `win::attach_player_message_handler`):** an initialization script polls `navigator.mediaSession.metadata`, document title and share image every 700 ms and posts `SHMETA:{json}` over WebView2's web message channel (`window.chrome.webview.postMessage`). Rust listens with `ICoreWebView2::add_WebMessageReceived` (the remote page never gets Tauri IPC/ACL access), cleans the title, validates the artwork URL (HTTPS on a public domain, no local hosts/IPs, max 6 MB), downloads it with `curl.exe` in a background thread and stores it as `%LOCALAPPDATA%\StreamHub\thumbnails\<service>.jpg`. `get_thumbnail` sniffs the real image type (JPEG/PNG/WebP/GIF/BMP) and returns a data URL; the UI caches by file mtime. Screenshots that old builds took from the framebuffer are removed on startup because DRM surfaces came out black.
 - **Memory accounting:** private committed memory (`PrivateMemoryCountersEx.PrivateUsage`) summed across the app's process tree. External pop-out players are subtracted, then the embedded tab growth since the first tab opened is split evenly across open tabs; hub memory is the remainder.
 - **Pop-out fallback:** Edge/Chrome `--app` mode with a separate `profiles\<engine>\<service>` directory and the existing process-tree stop/focus helpers.
-- **Updates:** checks GitHub Releases, verifies semantic version, downloads the Windows x64 exe **and** `WebView2Loader.dll`, writes a PowerShell swap/relaunch helper, exits, replaces both files and relaunches.
+- **Packaging (single exe, no side-by-side DLL):** MSVC builds link `WebView2LoaderStatic.lib` statically. GNU-toolchain builds normally import `WebView2Loader.dll`, so `src/wv2loader.rs` defines the five WebView2 loader entry points itself, embeds Microsoft's x64 loader in the executable (`src-tauri/resources/WebView2Loader.dll`), extracts it once to `%LOCALAPPDATA%\StreamHub\runtime\WebView2Loader.dll`, loads it with `LoadLibraryW` and forwards calls. The final exe has no `WebView2Loader.dll` import.
+- **Updates:** checks GitHub Releases, verifies semantic version, downloads the Windows x64 exe (plus `WebView2Loader.dll` when the release provides one, for pre-0.2.1 updaters), writes a PowerShell swap/relaunch helper, exits, replaces the files and relaunches.
 
 ### Resource reality check (measured on the test PC)
 
@@ -209,7 +208,7 @@ The hub is small; the official streaming pages inside the embedded tabs are the 
 - No frontend build step; UI is plain HTML/CSS/JS embedded by Tauri. Typography uses **Inter** everywhere (tight-tracked headings, Apple TV-style clean sans); Apple's SF Pro is not licensed for third-party redistribution.
 
 ```powershell
-# Release build → dist\StreamHub.exe, dist\WebView2Loader.dll, dist\StreamHub_<version>_windows_x64.zip
+# Release build → dist\StreamHub.exe (self-contained), dist\StreamHub_<version>_windows_x64.zip, dist\WebView2Loader.dll (asset for old updaters)
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 # Debug build while developing
@@ -241,6 +240,8 @@ streamhub/
 │  ├─ src/net.rs             curl-based HTTPS helpers (updates, TMDB, artwork download)
 │  ├─ src/discover.rs        TMDB rows for connected services + per-connection cache
 │  ├─ src/updater.rs         GitHub Release check + exe/DLL swap & relaunch helper
+│  ├─ src/wv2loader.rs       embeds WebView2Loader.dll in the exe (GNU builds) and forwards loader calls
+│  ├─ resources/             WebView2Loader.dll embedded into the executable (Microsoft WebView2 SDK)
 │  ├─ capabilities/          Tauri permissions (main window only)
 │  ├─ icons/                 clean structured grid icon set
 │  └─ tauri.conf.json
@@ -257,8 +258,8 @@ streamhub/
 
 1. Bump the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
 2. Run `scripts/build.ps1`.
-3. Upload three assets to a GitHub Release tagged `v<version>`: `StreamHub_<version>_windows_x64.exe` (copy of `dist\StreamHub.exe`), `WebView2Loader.dll`, and `StreamHub_<version>_windows_x64.zip` (manual download). Put release notes in the body.
-4. Existing installs see the release on the next daily check or **Settings → Check for updates**. The updater expects both the exe and `WebView2Loader.dll` assets; release notes appear in the update dialog.
+3. Upload the release assets tagged `v<version>`: `StreamHub_<version>_windows_x64.exe` (copy of `dist\StreamHub.exe`, the self-contained exe), `StreamHub_<version>_windows_x64.zip` (single-file manual download), and `WebView2Loader.dll` (only needed so installs from 0.1.x / 0.2.0 can update). Put release notes in the body.
+4. Existing installs see the release on the next daily check or **Settings → Check for updates**. The updater picks the `windows_x64.exe` asset and `WebView2Loader.dll` when present; release notes appear in the update dialog.
 
 ---
 
@@ -273,7 +274,7 @@ streamhub/
 - **Discover requires a TMDB key** and only covers connected built-in services available in the selected region.
 - **Custom services** have generic login detection (login route + auth-like cookie names) plus the manual confirm button; they don't get Discover rows.
 - **GNU linker warning:** `.rsrc merge failure: multiple non-default manifests` is harmless on the GNU build; the exe embeds resources and runs.
-- Auto-update replaces both files in place; keep StreamHub in a user-writable folder with `StreamHub.exe` and `WebView2Loader.dll` together.
+- Auto-update replaces the exe in place; keep StreamHub in a user-writable folder. `WebView2Loader.dll` is unpacked to `%LOCALAPPDATA%\StreamHub\runtime\` on first launch and refreshed automatically when the exe changes.
 
 ---
 
