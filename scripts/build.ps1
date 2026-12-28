@@ -65,10 +65,34 @@ try {
   if (Test-Path $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
   Compress-Archive -LiteralPath $distExe -DestinationPath $zipPath -CompressionLevel Optimal
 
+  # Per-user installer (Start Menu + desktop shortcuts, Apps & Features
+  # uninstaller). Built with Inno Setup 6 when ISCC.exe is available.
+  $iscc = @(
+    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+    'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+    'C:\Program Files\Inno Setup 6\ISCC.exe'
+  ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if (-not $iscc) {
+    $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $iscc = $cmd.Source }
+  }
+  $setupPath = Join-Path $dist ("StreamHub-Setup-{0}.exe" -f $conf.version)
+  if ($iscc) {
+    $iss = Join-Path $root 'scripts\installer.iss'
+    & $iscc "/DAppVersion=$($conf.version)" $iss | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+    if (-not (Test-Path $setupPath)) { throw "Installer was not produced at $setupPath" }
+  } else {
+    Write-Host '      Inno Setup 6 (ISCC.exe) not found - installer not built' -ForegroundColor Yellow
+  }
+
   $item = Get-Item $distExe
   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $item.FullName).Hash.ToLower()
   Write-Host ("Built {0} ({1:N1} MB)" -f $item.FullName, ($item.Length / 1MB)) -ForegroundColor Green
   Write-Host ("      self-contained exe + {0}" -f (Split-Path -Leaf $zipPath))
+  if (Test-Path $setupPath) {
+    Write-Host ("      installer: {0} ({1:N1} MB)" -f $setupPath, ((Get-Item $setupPath).Length / 1MB))
+  }
   Write-Host "SHA256 $hash"
 }
 finally {

@@ -389,6 +389,7 @@
     return JSON.stringify({
       r: (p.running || []).map((r) => [r.service_id, r.pid, r.started_at, r.last_active_at || 0]),
       a: p.active_player || null,
+      f: !!p.fullscreen,
     });
   }
 
@@ -587,8 +588,10 @@
   function syncPlayerMode() {
     const activeId = activePlayerId();
     const active = !!activeId;
+    const fullscreen = active && !!state.payload?.fullscreen;
     const was = document.body.classList.contains("player-mode");
     document.body.classList.toggle("player-mode", active);
+    document.body.classList.toggle("player-fullscreen", fullscreen);
     const svc = activeId ? findService(activeId) : null;
     if (svc) {
       const tile = $("playerTile");
@@ -605,12 +608,40 @@
       if (!active) closeStripPicker(false);
       else renderStripPicker($("playerPickerSearch")?.value || "");
     }
-    if (active && (!was || syncPlayerMode.last !== activeId)) {
+    const fsBtn = $("playerFullscreen");
+    if (fsBtn) {
+      fsBtn.title = fullscreen ? "Exit fullscreen (F11 or Esc)" : "Play fullscreen (F11)";
+      fsBtn.setAttribute("aria-label", fullscreen ? "Exit fullscreen" : "Play fullscreen");
+    }
+    if (active && (!was || syncPlayerMode.last !== activeId || syncPlayerMode.lastFs !== fullscreen)) {
       layoutPlayer();
       requestAnimationFrame(() => layoutPlayer());
-      setTimeout(layoutPlayer, 180);
+      setTimeout(layoutPlayer, 200);
+      setTimeout(layoutPlayer, 520);
     }
     syncPlayerMode.last = activeId;
+    syncPlayerMode.lastFs = fullscreen;
+  }
+
+  // Play the active tab across the entire screen (or come back). Rust makes
+  // the window borderless fullscreen and moves the player webview to cover
+  // everything; the player page's own F11 / Esc key handler exits again.
+  async function setFullscreen(enabled) {
+    if (!activePlayerId()) return;
+    const btn = $("playerFullscreen");
+    if (btn) btn.disabled = true;
+    try {
+      const next = await invoke("set_player_fullscreen", { enabled: !!enabled });
+      applyPayload(next);
+      layoutPlayer();
+      requestAnimationFrame(() => layoutPlayer());
+      setTimeout(layoutPlayer, 260);
+      setTimeout(layoutPlayer, 620);
+    } catch (err) {
+      toast(`<strong>Couldn&rsquo;t switch fullscreen.</strong> ${esc(String(err))}`, "error", 5000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   // Service switcher that lives inside the tab strip itself. Keeping it in the
@@ -1636,11 +1667,11 @@
           <div class="set-control"><button class="btn btn-ghost btn-sm" id="checkUpdates" type="button" ${u.checking || state.settingsChecking ? "disabled" : ""}>${icon("refresh", u.checking || state.settingsChecking ? "spin" : "")} ${u.checking || state.settingsChecking ? "Checking…" : "Check for updates"}</button></div>
         </div>
         <div class="set-row">
-          <div class="set-info"><h3>Check automatically</h3><p>Looks for a new release once a day. Nothing is downloaded until you say so.</p></div>
-          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.auto_check_updates}" aria-label="Check for updates automatically" data-flag="auto_check_updates"></button></div>
+          <div class="set-info"><h3>Check automatically at launch</h3><p>Checks for a new release every time StreamHub opens and asks whether to download it. Nothing is downloaded until you say so.</p></div>
+          <div class="set-control"><button class="switch" type="button" role="switch" aria-checked="${c.auto_check_updates}" aria-label="Check for updates when StreamHub opens" data-flag="auto_check_updates"></button></div>
         </div>
         ${u.available ? `<div class="update-box">
-          <div><h4>StreamHub v${esc(u.available.version)} is ready</h4><p>${c.skipped_version === u.available.version ? "You chose to skip this version. You can still install it below." : "Read the release notes, then update whenever you like."}</p></div>
+          <div><h4>StreamHub v${esc(u.available.version)} is ready</h4><p>${c.skipped_version === u.available.version ? "You chose to ignore this version. You can still install it below." : "Read the release notes, then update whenever you like."}</p></div>
           <button class="btn btn-primary btn-sm" id="viewUpdate" type="button">${icon("sparkle")} View update</button>
         </div>` : ""}
       </section>
@@ -1930,7 +1961,8 @@
     const info = u?.available;
     if (!info) return;
     state.updatePrompted.add(info.version);
-    const canInstall = !!(info.asset_url && info.dll_url);
+    // The exe is self-contained, so the update only needs the exe asset.
+    const canInstall = !!info.asset_url;
     const published = info.published_at ? new Date(info.published_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
     const entry = openModal({
       type: "update",
@@ -1954,7 +1986,7 @@
           <div class="release-notes" tabindex="0" aria-label="Release notes">${info.notes ? esc(info.notes) : '<span class="release-empty">A fresh update is ready with fixes and improvements.</span>'}</div>
           <div class="modal-error hidden" id="updateError" role="alert"></div>
           <div class="modal-actions between">
-            <button class="btn btn-quiet btn-sm" type="button" id="updateSkip">Skip this version</button>
+            <button class="btn btn-quiet btn-sm" type="button" id="updateSkip">Ignore this version</button>
             <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end">
               <button class="btn btn-ghost" type="button" id="updateLater">Later</button>
               <button class="btn btn-primary" type="button" id="updateInstall">${canInstall ? `${icon("refresh")} Update &amp; restart` : `${icon("external")} Open release page`}</button>
@@ -1979,7 +2011,7 @@
         state.updatePrompted.add(info.version);
         applyPayload(next);
         closeModal(entry);
-        toast(`Version ${esc(info.version)} will be skipped. You can still install it from Settings.`, "info", 4200);
+        toast(`Version ${esc(info.version)} ignored. You can still install it from Settings → Check for updates.`, "info", 4200);
       } catch (err) {
         skipBtn.disabled = false;
         errorEl.textContent = String(err);
@@ -2357,6 +2389,7 @@
     $("playerBack")?.addEventListener("click", parkPlayers);
     $("playerPopout")?.addEventListener("click", popOutPlayer);
     $("playerAuth")?.addEventListener("click", markSignedInFromBar);
+    $("playerFullscreen")?.addEventListener("click", () => setFullscreen(!state.payload?.fullscreen));
     $("playerTabAdd")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const picker = $("playerPicker");
@@ -2412,6 +2445,11 @@
 
     window.addEventListener("keydown", (ev) => {
       if (state.modals.length > 0) return;
+      if (ev.key === "F11" && activePlayerId()) {
+        ev.preventDefault();
+        setFullscreen(!state.payload?.fullscreen);
+        return;
+      }
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target?.tagName || "") || ev.target?.isContentEditable;
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault();

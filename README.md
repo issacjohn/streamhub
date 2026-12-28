@@ -16,7 +16,10 @@ StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, 
 
 | You get | How |
 |---|---|
+| Installer or portable exe | Per-user Setup (no admin): Start Menu + desktop shortcuts, Apps & Features uninstaller, or just run the single self-contained `StreamHub.exe` |
 | Everything opens inside StreamHub | Official site loads in an embedded WebView2 player below the player bar — no extra app window |
+| Fullscreen playback | One click (or F11) plays the active service across the entire screen with no StreamHub chrome; F11 or Esc brings the bar and tabs back |
+| Update prompt at launch | Every time StreamHub opens it checks GitHub Releases and asks whether to download the update or ignore that version |
 | Instant service tabs | Open players stay loaded in tabs at the top; switching is a show/hide swap (about 40–50 ms) with no reload |
 | Sign in once, stay signed in | Persistent WebView2 profile per service under `%LOCALAPPDATA%\StreamHub\embedded\<service>` |
 | Automatic connection | Login-route + cookie-name detection marks the service **Connected**; an "I'm signed in" button in the player bar is a manual fallback |
@@ -80,14 +83,19 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 ## Install
 
-1. Download **`StreamHub_0.2.1_windows_x64.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) — or the zip (`releases/latest/download/StreamHub_0.2.1_windows_x64.zip`). It's a **single self-contained exe**; no installer, no separate DLL.
-2. Put `StreamHub.exe` in any writable folder, for example `C:\Users\<you>\Apps\StreamHub\`.
-3. Run `StreamHub.exe`. Portable — no admin rights. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
-4. Pick a service on Home. Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
+**Installer (recommended):** download **`StreamHub-Setup-0.2.2.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
+
+- App: `%LOCALAPPDATA%\Programs\StreamHub\StreamHub.exe`
+- Shortcuts: Start Menu → StreamHub, and a Desktop shortcut (optional in the wizard)
+- Uninstall: Windows Settings → Apps → StreamHub (or Start Menu → Uninstall StreamHub). Your sign-ins and settings in `%APPDATA%\StreamHub` / `%LOCALAPPDATA%\StreamHub` are kept if you reinstall later.
+
+**Portable:** prefer no installer? Download **`StreamHub_0.2.2_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
+
+**First run:** pick a service on Home (or Manage → Add a subscription). Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
 **Requirements:** Windows 10 or 11 (x64), the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and with current Edge installs), and internet access. For the optional pop-out fallback, Microsoft Edge (recommended), Google Chrome or Brave is also used.
 
-> **Updating:** keep `StreamHub.exe` in a writable folder. The updater downloads the new exe, waits for StreamHub to exit, replaces it and relaunches. Your settings, open-tab state on disk and signed-in profiles are untouched. (Releases still publish `WebView2Loader.dll` so installs from 0.1.x / 0.2.0 can update; the 0.2.1+ exe doesn't need it next to it.)
+> **Updating:** every time StreamHub opens it checks GitHub Releases and shows a prompt with **Update & restart**, **Ignore this version** or **Later**. Updating swaps the exe in place and relaunches. Your settings and signed-in profiles are untouched. (Releases still publish `WebView2Loader.dll` so installs from 0.1.x–0.2.1 whose updater expects it can update; the 0.2.1+ exe doesn't need it next to it.)
 
 ---
 
@@ -102,6 +110,7 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 | **← StreamHub** | Parks the player and returns to the hub. Every open tab stays loaded (paused, off-screen), so the Home card shows **Back to …** and picking it up again is instant |
 | **Tabs** | One tab per open service, with its logo, the current video name and the service name. Click to switch instantly; **×** closes that tab and frees its WebView2 |
 | **+ Open service** | Switches the tab strip into a search-and-pick row: connected services first, open tabs marked green, connected ones gold. Pick one to switch instantly or start a new tab. **Esc** returns to tabs. Mouse wheel scrolls long tab rows |
+| **Fullscreen** (⛶ button or **F11**) | Plays the active service across the entire screen — the window goes borderless fullscreen (covering the taskbar) and the player fills it with no StreamHub chrome. Press **F11** or **Esc** inside the player page to come back; the window returns to its previous size and the bar + tabs reappear |
 | **Connected / I'm signed in** | Automatic login status for the active tab; click **I'm signed in** if an unusual popup/QR/modal sign-in wasn't detected automatically |
 | **Memory pill** | Live private memory for StreamHub + all embedded players |
 | **↗ Pop-out** | Troubleshooting fallback: opens the active service in a separate Edge/Chrome app window. Pop-out uses its own profile folder, separate from the in-app player profile |
@@ -138,7 +147,7 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 - **Connected services:** list with per-service **Reset sign-in**.
 - **Discover:** TMDB key (show/hide, save, remove).
 - **Storage & sessions:** open profile folder, reset all sign-ins.
-- **Updates:** current version, auto-check toggle, manual check, release notes, skip version, update & restart.
+- **Updates:** current version, **Check automatically at launch** toggle (on by default), manual check, release notes, **Update & restart**, **Ignore this version** (remembers the ignored version; use Check for updates to install it later), **Later** (asks again next launch), skip version, update & restart.
 - **About:** disclaimer, [Buy me a coffee](https://buymeacoffee.com/issac_john), source link.
 
 ---
@@ -173,7 +182,9 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 - **Memory accounting:** private committed memory (`PrivateMemoryCountersEx.PrivateUsage`) summed across the app's process tree. External pop-out players are subtracted, then the embedded tab growth since the first tab opened is split evenly across open tabs; hub memory is the remainder.
 - **Pop-out fallback:** Edge/Chrome `--app` mode with a separate `profiles\<engine>\<service>` directory and the existing process-tree stop/focus helpers.
 - **Packaging (single exe, no side-by-side DLL):** MSVC builds link `WebView2LoaderStatic.lib` statically. GNU-toolchain builds normally import `WebView2Loader.dll`, so `src/wv2loader.rs` defines the five WebView2 loader entry points itself, embeds Microsoft's x64 loader in the executable (`src-tauri/resources/WebView2Loader.dll`), extracts it once to `%LOCALAPPDATA%\StreamHub\runtime\WebView2Loader.dll`, loads it with `LoadLibraryW` and forwards calls. The final exe has no `WebView2Loader.dll` import.
-- **Updates:** checks GitHub Releases, verifies semantic version, downloads the Windows x64 exe (plus `WebView2Loader.dll` when the release provides one, for pre-0.2.1 updaters), writes a PowerShell swap/relaunch helper, exits, replaces the files and relaunches.
+- **Fullscreen:** `set_player_fullscreen` puts the main window into borderless fullscreen, moves the active player webview to (0, 0) at full window size and hides the chrome underneath it. The injected page script listens for **F11** / **Esc** in the capture phase and posts `SHKEY:<key>` over the same web message channel; Rust leaves fullscreen, restores the previous maximized state if needed and lays the tab back out below the 52 + 44 px bars. Parking, closing the active tab or resetting sessions also leaves fullscreen first.
+- **Launch update check:** `background_update_check` runs ~1.6 s after startup on every launch (when **Check automatically at launch** is on) instead of once per 24 h. The existing update dialog appears as soon as the poll returns a newer version that isn't in `skipped_version`; **Ignore this version** stores `skipped_version`, **Later** asks again next launch.
+- **Updates:** checks GitHub Releases, verifies semantic version, downloads the Windows x64 exe, writes a PowerShell swap/relaunch helper, exits, replaces the exe and relaunches.
 
 ### Resource reality check (measured on the test PC)
 
@@ -204,11 +215,13 @@ The hub is small; the official streaming pages inside the embedded tabs are the 
 
 - Rust stable with the Windows target (built here with `rustc 1.100`, `x86_64-pc-windows-gnu`).
 - GNU toolchain needs `dlltool`/`windres`/MinGW binutils: `winget install BrechtSanders.WinLibs.POSIX.UCRT` (the build script finds it), or use MSVC.
+- Inno Setup 6 only for building the Windows installer: `winget install JRSoftware.InnoSetup` (the build script finds `ISCC.exe` and skips the installer when it's missing).
 - Node.js 22+ only for `scripts/screenshots.mjs`.
 - No frontend build step; UI is plain HTML/CSS/JS embedded by Tauri. Typography uses **Inter** everywhere (tight-tracked headings, Apple TV-style clean sans); Apple's SF Pro is not licensed for third-party redistribution.
 
 ```powershell
-# Release build → dist\StreamHub.exe (self-contained), dist\StreamHub_<version>_windows_x64.zip, dist\WebView2Loader.dll (asset for old updaters)
+# Release build → dist\StreamHub.exe (self-contained), dist\StreamHub_<version>_windows_x64.zip,
+#                dist\StreamHub-Setup-<version>.exe (Inno Setup), dist\WebView2Loader.dll (asset for old updaters)
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 # Debug build while developing
@@ -245,7 +258,8 @@ streamhub/
 │  ├─ capabilities/          Tauri permissions (main window only)
 │  ├─ icons/                 clean structured grid icon set
 │  └─ tauri.conf.json
-├─ scripts/build.ps1         release build + zip
+├─ scripts/build.ps1         release build + zip + Inno Setup installer
+├─ scripts/installer.iss     per-user installer (shortcuts, Apps & Features uninstaller)
 ├─ scripts/gen_icon.py       icon + brand.svg generator
 ├─ scripts/screenshots.mjs   real-app screenshots (CDP + client window capture)
 ├─ docs/screenshots/         committed screenshots used in this README
@@ -258,8 +272,8 @@ streamhub/
 
 1. Bump the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
 2. Run `scripts/build.ps1`.
-3. Upload the release assets tagged `v<version>`: `StreamHub_<version>_windows_x64.exe` (copy of `dist\StreamHub.exe`, the self-contained exe), `StreamHub_<version>_windows_x64.zip` (single-file manual download), and `WebView2Loader.dll` (only needed so installs from 0.1.x / 0.2.0 can update). Put release notes in the body.
-4. Existing installs see the release on the next daily check or **Settings → Check for updates**. The updater picks the `windows_x64.exe` asset and `WebView2Loader.dll` when present; release notes appear in the update dialog.
+3. Upload the release assets tagged `v<version>`: `StreamHub_<version>_windows_x64.exe` (copy of `dist\StreamHub.exe`, the self-contained portable exe), `StreamHub_<version>_windows_x64.zip` (single-file manual download), `StreamHub-Setup-<version>.exe` (per-user installer, recommended for new users), and `WebView2Loader.dll` (only needed so installs from 0.1.x–0.2.1 can update). Put release notes in the body.
+4. Existing installs see the release the next time StreamHub opens (and on **Settings → Check for updates**). The updater picks the `windows_x64.exe` asset and replaces the installed exe in place; release notes appear in the update dialog.
 
 ---
 

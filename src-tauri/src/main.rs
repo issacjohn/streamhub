@@ -30,7 +30,6 @@ const PLAYER_TABS_HEIGHT: f64 = 44.0;
 const PLAYER_CHROME_HEIGHT: f64 = PLAYER_BAR_HEIGHT + PLAYER_TABS_HEIGHT;
 const MAX_PLAYER_TABS: usize = 6;
 const DISCOVER_TTL_SECS: u64 = 6 * 3600;
-const AUTO_UPDATE_INTERVAL_SECS: u64 = 24 * 3600;
 const BROWSER_KEYS: &[&str] = &["edge", "chrome", "brave"];
 
 /// Injected into every embedded player page. It pauses/resumes media when tabs
@@ -76,6 +75,16 @@ const PLAYER_INIT_SCRIPT: &str = r#"
       }
     } catch (e) {}
   };
+
+  window.addEventListener("keydown", function (ev) {
+    try {
+      if (ev.key === "F11" || ev.key === "Escape") {
+        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+          window.chrome.webview.postMessage("SHKEY:" + ev.key);
+        }
+      }
+    } catch (e) {}
+  }, true);
 
   function pickArtwork(list) {
     if (!list || typeof list.length !== "number") return "";
@@ -464,6 +473,10 @@ struct PlayerDeck {
     active: Option<String>,
     /// App memory when the first tab was opened; used to estimate player memory.
     baseline_mb: f64,
+    /// True while the active player fills the whole screen (no StreamHub chrome).
+    fullscreen: bool,
+    /// Whether the main window was maximized before entering fullscreen.
+    was_maximized: bool,
 }
 
 #[derive(Clone)]
@@ -502,6 +515,7 @@ struct StatePayload {
     config: Config,
     running: Vec<RunningInfo>,
     active_player: Option<String>,
+    fullscreen: bool,
     hub_memory_mb: f64,
     thumbnails: BTreeMap<String, u64>,
     browsers: Vec<BrowserInfo>,
@@ -560,6 +574,7 @@ fn build_payload(st: &AppState) -> StatePayload {
     }
     let hub_only_mb = (((hub_tree_mb - external_total_mb - embedded_total_mb).max(0.0)) * 10.0).round() / 10.0;
     let active_player = deck.active.clone();
+    let fullscreen = deck.fullscreen;
     drop(deck);
 
     // Thumbnail version map (service id -> file modified time in ms).
@@ -590,6 +605,7 @@ fn build_payload(st: &AppState) -> StatePayload {
         config,
         running,
         active_player,
+        fullscreen,
         hub_memory_mb: hub_only_mb,
         thumbnails,
         browsers: detect_browsers(),
@@ -713,8 +729,20 @@ fn bring_main_window(app: &AppHandle) {
 /// every other tab loaded (same size) off-screen, clipped outside the window.
 /// Idle tabs stay alive so switching to them is instant.
 fn layout_player_webviews(app: &AppHandle, st: &AppState, size: Option<(f64, f64)>) {
+    let tabs: Vec<PlayerTab>;
+    let active: Option<String>;
+    let fullscreen: bool;
+    {
+        let deck = st.deck.lock().unwrap();
+        tabs = deck.tabs.clone();
+        active = deck.active.clone();
+        fullscreen = deck.fullscreen;
+    }
     let (w, h) = match size {
-        Some((w, h)) => (w.max(320.0), h.max(140.0 + PLAYER_CHROME_HEIGHT)),
+        Some((w, h)) => (
+            w.max(320.0),
+            h.max(if fullscreen { 140.0 } else { 140.0 + PLAYER_CHROME_HEIGHT }),
+        ),
         None => {
             let Some(window) = app.get_window("main") else {
                 return;
@@ -725,33 +753,114 @@ fn layout_player_webviews(app: &AppHandle, st: &AppState, size: Option<(f64, f64
                     let logical = inner.to_logical::<f64>(scale);
                     (
                         logical.width.max(320.0),
-                        logical.height.max(140.0 + PLAYER_CHROME_HEIGHT),
+                        logical
+                            .height
+                            .max(if fullscreen { 140.0 } else { 140.0 + PLAYER_CHROME_HEIGHT }),
                     )
                 }
                 Err(_) => return,
             }
         }
     };
-    let tabs: Vec<PlayerTab>;
-    let active: Option<String>;
-    {
-        let deck = st.deck.lock().unwrap();
-        tabs = deck.tabs.clone();
-        active = deck.active.clone();
-    }
-    let avail_h = (h - PLAYER_CHROME_HEIGHT).max(140.0);
+    // In fullscreen the active player covers the entire window (no player bar or
+    // tab strip); otherwise it sits below the 52 + 44 px chrome.
+    let (top, avail_h) = if fullscreen {
+        (0.0, h.max(140.0))
+    } else {
+        (PLAYER_CHROME_HEIGHT, (h - PLAYER_CHROME_HEIGHT).max(140.0))
+    };
     let off_x = -(w + 400.0);
     for tab in tabs {
         let Some(webview) = app.get_webview(&tab.label) else {
             continue;
         };
         if active.as_deref() == Some(tab.service_id.as_str()) {
-            let _ = webview.set_position(LogicalPosition::new(0.0, PLAYER_CHROME_HEIGHT));
+            let _ = webview.set_position(LogicalPosition::new(0.0, top));
         } else {
-            let _ = webview.set_position(LogicalPosition::new(off_x, PLAYER_CHROME_HEIGHT));
+            let _ = webview.set_position(LogicalPosition::new(off_x, top));
         }
         let _ = webview.set_size(LogicalSize::new(w, avail_h));
     }
+}
+
+/// Enter or leave player fullscreen. In fullscreen the main window becomes
+/// borderless over the whole monitor (covering the taskbar) and the active
+/// player webview is moved to (0, 0) at full window size. Exiting restores the
+/// previous maximized/windowed state and puts the chrome back on top.
+fn set_player_fullscreen_inner(app: &AppHandle, st: &AppState, enabled: bool) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "The main window isn't available.".to_string())?;
+    let was_maximized;
+    {
+        let mut deck = st.deck.lock().unwrap();
+        if enabled && deck.active.is_none() {
+            return Err("Open a service first, then go fullscreen.".to_string());
+        }
+        if deck.fullscreen == enabled {
+            drop(deck);
+            layout_player_webviews(app, st, None);
+            return Ok(());
+        }
+        was_maximized = deck.was_maximized;
+        if enabled {
+            deck.was_maximized = window.is_maximized().unwrap_or(false);
+            deck.fullscreen = true;
+        } else {
+            deck.fullscreen = false;
+            deck.was_maximized = false;
+        }
+    }
+    if enabled {
+        let _ = window.set_fullscreen(true);
+    } else {
+        let _ = window.set_fullscreen(false);
+    }
+    // Let the window manager apply the new frame before laying out webviews.
+    std::thread::sleep(Duration::from_millis(200));
+    if !enabled && was_maximized {
+        let _ = window.maximize();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    layout_player_webviews(app, st, None);
+    // Keep keyboard focus (F11 / Esc) inside the visible player.
+    let active_label = {
+        let deck = st.deck.lock().unwrap();
+        deck.active.as_ref().and_then(|active| {
+            deck.tabs
+                .iter()
+                .find(|t| &t.service_id == active)
+                .map(|t| t.label.clone())
+        })
+    };
+    if let Some(label) = active_label {
+        if let Some(webview) = app.get_webview(&label) {
+            let _ = webview.show();
+            let _ = webview.set_focus();
+        }
+    }
+    Ok(())
+}
+
+fn exit_fullscreen_if_needed(app: &AppHandle, st: &AppState) {
+    if st.deck.lock().unwrap().fullscreen {
+        let _ = set_player_fullscreen_inner(app, st, false);
+    }
+}
+
+fn handle_player_key(app: &AppHandle, st: &AppState, key: &str) {
+    // In fullscreen there is no StreamHub chrome, so F11 and Esc bring it back.
+    if key != "F11" && key != "Escape" {
+        return;
+    }
+    if !st.deck.lock().unwrap().fullscreen {
+        return;
+    }
+    let app2 = app.clone();
+    let st2 = st.clone();
+    std::thread::spawn(move || {
+        let _ = set_player_fullscreen_inner(&app2, &st2, false);
+    });
 }
 
 fn pause_webview(app: &AppHandle, label: &str) {
@@ -834,6 +943,7 @@ fn activate_tab(app: &AppHandle, st: &AppState, service_id: &str) -> Result<(), 
 /// Return to the hub while keeping every open player tab loaded in the
 /// background (paused), so picking any of them up again is instant.
 fn park_players_inner(app: &AppHandle, st: &AppState) {
+    exit_fullscreen_if_needed(app, st);
     let prev = st.deck.lock().unwrap().active.take();
     let Some(prev) = prev else {
         return;
@@ -907,6 +1017,7 @@ fn close_player_tab_inner(app: &AppHandle, st: &AppState, service_id: &str) {
             let _ = webview.close();
         }
         if was_active {
+            exit_fullscreen_if_needed(app, st);
             if next_active.is_some() {
                 present_active_tab(app, st);
             } else {
@@ -934,6 +1045,11 @@ fn stop_any_player_inner(app: &AppHandle, st: &AppState, service_id: &str) {
 }
 
 fn stop_all_players(app: &AppHandle, st: &AppState) {
+    // If the app stays open (for example "Reset all sign-ins"), leave fullscreen
+    // first so the hub isn't left in a borderless window.
+    if !st.allow_exit.load(Ordering::SeqCst) {
+        exit_fullscreen_if_needed(app, st);
+    }
     let tabs: Vec<(String, String)> = {
         let deck = st.deck.lock().unwrap();
         deck.tabs
@@ -1070,6 +1186,16 @@ fn set_last_title(st: &AppState, service_id: &str, title: &str) {
     }
     cfg.last_titles.insert(service_id.to_string(), title.to_string());
     let _ = save_config(&cfg);
+}
+
+/// Route messages posted by an embedded player page: Media Session metadata
+/// and fullscreen exit keys (F11 / Esc).
+fn handle_player_message(app: &AppHandle, st: &AppState, service_id: &str, raw: &str) {
+    if let Some(meta) = raw.strip_prefix("SHMETA:") {
+        handle_player_meta(st, service_id, meta);
+    } else if let Some(key) = raw.strip_prefix("SHKEY:") {
+        handle_player_key(app, st, key);
+    }
 }
 
 /// Handle Media Session metadata posted by an embedded player page: remember
@@ -1620,10 +1746,11 @@ fn launch_embedded_inner(
         )
         .map_err(|e| format!("Couldn't open {} inside StreamHub: {e}", target.name))?;
 
+    let meta_app = app.clone();
     let meta_state = st.clone();
     let meta_service = service_id.to_string();
     win::attach_player_message_handler(&webview, move |raw| {
-        handle_player_meta(&meta_state, &meta_service, &raw);
+        handle_player_message(&meta_app, &meta_state, &meta_service, &raw);
     });
 
     let started_at = unix_now();
@@ -1862,16 +1989,13 @@ fn perform_update_check(st: &AppState, manual: bool) -> Result<Option<ReleaseInf
 }
 
 fn background_update_check(app: AppHandle) {
-    std::thread::sleep(Duration::from_secs(3));
+    // Check on every launch, so an update published while StreamHub was closed
+    // is offered straight away. "Ignore this version" still suppresses the
+    // prompt for that specific version.
+    std::thread::sleep(Duration::from_millis(1600));
     let st = app.state::<AppState>().inner().clone();
-    let (enabled, due) = {
-        let cfg = st.config.lock().unwrap();
-        (
-            cfg.auto_check_updates,
-            unix_now().saturating_sub(cfg.last_update_check) >= AUTO_UPDATE_INTERVAL_SECS,
-        )
-    };
-    if enabled && due {
+    let enabled = st.config.lock().unwrap().auto_check_updates;
+    if enabled {
         let _ = perform_update_check(&st, false);
     }
 }
@@ -2495,6 +2619,23 @@ fn layout_player(width: f64, height: f64, state: State<'_, AppState>, app: AppHa
     layout_player_webviews(&app, state.inner(), Some((width, height)));
 }
 
+/// Play the active service across the entire screen (borderless fullscreen),
+/// or leave fullscreen and bring the player bar + tabs back.
+#[tauri::command]
+async fn set_player_fullscreen(
+    enabled: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<StatePayload, String> {
+    let st = state.inner().clone();
+    let st2 = st.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || set_player_fullscreen_inner(&app2, &st2, enabled))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(build_payload(&st))
+}
+
 #[tauri::command]
 async fn focus_player(
     id: String,
@@ -2682,6 +2823,7 @@ fn main() {
             launch_search,
             pop_out_player,
             layout_player,
+            set_player_fullscreen,
             stop_player,
             close_player_tab,
             close_player_tabs,
