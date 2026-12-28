@@ -41,90 +41,177 @@ const PLAYER_INIT_SCRIPT: &str = r#"
 (function () {
   if (window.__streamhubInjected) return;
   window.__streamhubInjected = true;
+  var isTop = false;
+  try { isTop = window.top === window; } catch (e) { isTop = false; }
+
   var lastSig = "";
   var wasPlaying = false;
   var suppressPlayUntil = 0;
   var appFs = false;
-  try { appFs = sessionStorage.getItem("__shAppFs") === "1"; } catch (e) {}
-  window.__shActive = true;
 
-  // The native side calls this when the app enters/leaves fullscreen, so Esc
-  // and F11 belong to StreamHub while fullscreen and never reach the site.
-  window.__shSetAppFs = function (on) {
-    appFs = !!on;
+  function post(msg) {
     try {
-      if (on) sessionStorage.setItem("__shAppFs", "1");
-      else sessionStorage.removeItem("__shAppFs");
-    } catch (e) {}
-  };
-
-  window.__shHide = function () {
-    try {
-      window.__shActive = false;
-      wasPlaying = false;
-      var nodes = document.querySelectorAll("video, audio");
-      for (var i = 0; i < nodes.length; i++) {
-        var m = nodes[i];
-        if (!m.paused && !m.ended) {
-          wasPlaying = true;
-          try { m.pause(); } catch (e) {}
-        }
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(msg);
       }
     } catch (e) {}
-  };
+  }
 
-  window.__shShow = function () {
+  if (isTop) {
+    try { appFs = sessionStorage.getItem("__shAppFs") === "1"; } catch (e) {}
+    window.__shActive = true;
+
+    // The native side calls this when the app enters/leaves fullscreen, so Esc
+    // and F11 belong to StreamHub while fullscreen and never reach the site.
+    window.__shSetAppFs = function (on) {
+      appFs = !!on;
+      try {
+        if (on) sessionStorage.setItem("__shAppFs", "1");
+        else sessionStorage.removeItem("__shAppFs");
+      } catch (e) {}
+    };
+
+    window.__shHide = function () {
+      try {
+        window.__shActive = false;
+        wasPlaying = false;
+        var nodes = document.querySelectorAll("video, audio");
+        for (var i = 0; i < nodes.length; i++) {
+          var m = nodes[i];
+          if (!m.paused && !m.ended) {
+            wasPlaying = true;
+            try { m.pause(); } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    };
+
+    window.__shShow = function () {
+      try {
+        window.__shActive = true;
+        if (!wasPlaying) return;
+        wasPlaying = false;
+        // Resuming after a tab switch is not a user "play" -> stay windowed.
+        suppressPlayUntil = Date.now() + 2500;
+        var nodes = document.querySelectorAll("video");
+        for (var i = 0; i < nodes.length; i++) {
+          var m = nodes[i];
+          if (m.paused && !m.ended) {
+            try { m.__shFsHandled = true; } catch (e) {}
+            var p = m.play();
+            if (p && p.catch) p.catch(function () {});
+          }
+        }
+      } catch (e) {}
+    };
+
+    window.addEventListener("keydown", function (ev) {
+      try {
+        if (ev.key === "F11" || ev.key === "Escape") {
+          if (appFs) {
+            // In-app fullscreen: Esc / F11 only leave fullscreen, never the site.
+            ev.preventDefault();
+            try { ev.stopImmediatePropagation(); } catch (e) {}
+            ev.stopPropagation();
+          }
+          post("SHKEY:" + ev.key);
+        }
+      } catch (e) {}
+    }, true);
+  }
+
+  // ---- Auto-fullscreen when an unmuted video actually starts playing ----
+  function shAutoFs(m, force) {
     try {
-      window.__shActive = true;
-      if (!wasPlaying) return;
-      wasPlaying = false;
-      // Resuming after a tab switch is not a user "play" -> stay windowed.
-      suppressPlayUntil = Date.now() + 1800;
-      var nodes = document.querySelectorAll("video");
-      for (var i = 0; i < nodes.length; i++) {
-        var m = nodes[i];
-        if (m.paused && !m.ended) {
-          var p = m.play();
-          if (p && p.catch) p.catch(function () {});
-        }
-      }
+      if (!m || (m.tagName !== "VIDEO" && m.tagName !== "AUDIO")) return;
+      if (m.paused || m.ended) return;
+      if (m.muted || m.volume === 0) return;
+      if (isTop && Date.now() < suppressPlayUntil) return;
+      if (m.__shFsHandled && !force) return;
+      m.__shFsHandled = true;
+      m.__shFsPendingUnmute = false;
+      post("SHEVT:play");
     } catch (e) {}
-  };
+  }
 
-  window.addEventListener("keydown", function (ev) {
+  function shScheduleFs(m, delay) {
     try {
-      if (ev.key === "F11" || ev.key === "Escape") {
-        if (appFs) {
-          // In-app fullscreen: Esc / F11 only leave fullscreen, never the player.
-          ev.preventDefault();
-          ev.stopPropagation();
-        }
-        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-          window.chrome.webview.postMessage("SHKEY:" + ev.key);
-        }
-      }
+      m.__shPendingCheck = (m.__shPendingCheck || 0) + 1;
+      var id = m.__shPendingCheck;
+      setTimeout(function () {
+        if (m.__shPendingCheck !== id) return;
+        shAutoFs(m);
+      }, delay);
     } catch (e) {}
-  }, true);
+  }
 
-  // Auto-fullscreen: when an unmuted video actually starts playing (a real
-  // play, not a muted preview or our own tab-resume), ask the host to enter
-  // fullscreen. After Esc leaves fullscreen, playing again enters it again.
   document.addEventListener("play", function (ev) {
     try {
       var m = ev.target;
       if (!m || (m.tagName !== "VIDEO" && m.tagName !== "AUDIO")) return;
-      if (m.muted || m.volume === 0) return;
-      if (Date.now() < suppressPlayUntil) return;
-      setTimeout(function () {
-        try {
-          if (m.paused || m.ended) return;
-          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-            window.chrome.webview.postMessage("SHEVT:play");
-          }
-        } catch (e) {}
-      }, 200);
+      if (isTop && Date.now() < suppressPlayUntil) {
+        m.__shFsHandled = true;
+        return;
+      }
+      m.__shFsHandled = false;
+      if (m.muted || m.volume === 0) {
+        m.__shFsPendingUnmute = true;
+        return;
+      }
+      shScheduleFs(m, 180);
     } catch (e) {}
   }, true);
+
+  document.addEventListener("playing", function (ev) {
+    // Catches streams that become audible slightly after 'play'. Deduped by
+    // __shFsHandled so buffering or seeking never re-enters fullscreen.
+    shAutoFs(ev.target);
+  }, true);
+
+  document.addEventListener("volumechange", function (ev) {
+    try {
+      var m = ev.target;
+      if (!m || !m.__shFsPendingUnmute) return;
+      if (m.muted || m.volume === 0 || m.paused) return;
+      shAutoFs(m, true);
+    } catch (e) {}
+  }, true);
+
+  document.addEventListener("pause", function (ev) {
+    try {
+      if (ev.target) { ev.target.__shFsHandled = false; ev.target.__shPendingCheck = 0; }
+    } catch (e) {}
+  }, true);
+
+  document.addEventListener("ended", function (ev) {
+    try {
+      if (ev.target) ev.target.__shFsHandled = false;
+    } catch (e) {}
+  }, true);
+
+  // Wrap HTMLMediaElement.play so plays inside shadow DOM or from custom
+  // players are caught too (the capture listener only sees light-DOM events).
+  try {
+    var origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      var m = this;
+      var res = origPlay.apply(this, arguments);
+      try {
+        if (isTop && Date.now() < suppressPlayUntil) {
+          m.__shFsHandled = true;
+        } else if (m.muted || m.volume === 0) {
+          m.__shFsHandled = false;
+          m.__shFsPendingUnmute = true;
+        } else {
+          m.__shFsHandled = false;
+          shScheduleFs(m, 180);
+        }
+      } catch (e) {}
+      return res;
+    };
+  } catch (e) {}
+
+  if (!isTop) return;
 
   function pickArtwork(list) {
     if (!list || typeof list.length !== "number") return "";
@@ -185,9 +272,7 @@ const PLAYER_INIT_SCRIPT: &str = r#"
       var sig = meta.t + "\n" + meta.ar + "\n" + meta.al + "\n" + meta.a + "\n" + meta.o + "\n" + meta.p;
       if (!force && sig === lastSig) return;
       lastSig = sig;
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage("SHMETA:" + JSON.stringify(meta));
-      }
+      post("SHMETA:" + JSON.stringify(meta));
     } catch (e) {}
   }
 
@@ -210,8 +295,7 @@ const PLAYER_INIT_SCRIPT: &str = r#"
   }, 700);
   if (document.readyState === "complete") setTimeout(function () { send(true); }, 250);
   else window.addEventListener("load", function () { setTimeout(function () { send(true); }, 250); }, { once: true });
-})();
-"#;
+})();"#;
 
 const PLAYER_PAUSE_JS: &str = "(function(){try{if(window.__shHide)window.__shHide();}catch(e){}})();";
 const PLAYER_RESUME_JS: &str = "(function(){try{if(window.__shShow)window.__shShow();}catch(e){}})();";
@@ -261,6 +345,17 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Optional diagnostics: when STREAMHUB_DEBUG_LOG is set to a file path, trace
+/// player messages and fullscreen transitions there.
+pub(crate) fn debug_log(line: &str) {
+    if let Some(path) = std::env::var_os("STREAMHUB_DEBUG_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{} {}", unix_now(), line);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -737,7 +832,7 @@ fn spawn_monitor(
         };
 
         if unexpected {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_window("main") {
                 if window.is_minimized().unwrap_or(false) {
                     let _ = window.unminimize();
                     let _ = window.show();
@@ -758,7 +853,7 @@ fn player_label(service_id: &str) -> String {
 }
 
 fn bring_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
@@ -831,7 +926,7 @@ fn layout_player_webviews(app: &AppHandle, st: &AppState, size: Option<(f64, f64
 /// previous maximized/windowed state and puts the chrome back on top.
 fn set_player_fullscreen_inner(app: &AppHandle, st: &AppState, enabled: bool) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "The main window isn't available.".to_string())?;
     let was_maximized;
     {
@@ -853,11 +948,13 @@ fn set_player_fullscreen_inner(app: &AppHandle, st: &AppState, enabled: bool) ->
             deck.was_maximized = false;
         }
     }
-    if enabled {
-        let _ = window.set_fullscreen(true);
+    debug_log(&format!("set_player_fullscreen_inner enabled={enabled}"));
+    let fs_result = if enabled {
+        window.set_fullscreen(true)
     } else {
-        let _ = window.set_fullscreen(false);
-    }
+        window.set_fullscreen(false)
+    };
+    debug_log(&format!("set_fullscreen({enabled}) -> {:?}", fs_result));
     // Let the window manager apply the new frame before laying out webviews.
     std::thread::sleep(Duration::from_millis(200));
     if !enabled && was_maximized {
@@ -899,6 +996,7 @@ fn exit_fullscreen_if_needed(app: &AppHandle, st: &AppState) {
 
 fn handle_player_key(app: &AppHandle, st: &AppState, key: &str) {
     // In fullscreen there is no StreamHub chrome, so F11 and Esc bring it back.
+    debug_log(&format!("key {key} fullscreen={}", st.deck.lock().unwrap().fullscreen));
     if key != "F11" && key != "Escape" {
         return;
     }
@@ -1240,6 +1338,8 @@ fn set_last_title(st: &AppState, service_id: &str, title: &str) {
 /// Route messages posted by an embedded player page: Media Session metadata
 /// and fullscreen exit keys (F11 / Esc).
 fn handle_player_message(app: &AppHandle, st: &AppState, service_id: &str, raw: &str) {
+    let preview: String = raw.chars().take(100).collect();
+    debug_log(&format!("msg service={service_id} raw={preview}"));
     if let Some(meta) = raw.strip_prefix("SHMETA:") {
         handle_player_meta(st, service_id, meta);
     } else if let Some(key) = raw.strip_prefix("SHKEY:") {
@@ -1257,6 +1357,7 @@ fn handle_player_play(app: &AppHandle, st: &AppState, service_id: &str) {
         let deck = st.deck.lock().unwrap();
         deck.active.as_deref() == Some(service_id) && !deck.fullscreen
     };
+    debug_log(&format!("play service={service_id} should_enter={should_enter}"));
     if !should_enter {
         return;
     }
@@ -1269,7 +1370,12 @@ fn handle_player_play(app: &AppHandle, st: &AppState, service_id: &str) {
             deck.active.as_deref() == Some(sid.as_str()) && !deck.fullscreen
         };
         if still {
-            let _ = set_player_fullscreen_inner(&app2, &st2, true);
+            match set_player_fullscreen_inner(&app2, &st2, true) {
+                Ok(()) => debug_log("auto-fullscreen entered ok"),
+                Err(e) => debug_log(&format!("auto-fullscreen error: {e}")),
+            }
+        } else {
+            debug_log("auto-fullscreen skipped (state changed)");
         }
     });
 }
@@ -1796,7 +1902,7 @@ fn launch_embedded_inner(
     let title_service = service_id.to_string();
     let builder = WebviewBuilder::new(label.as_str(), WebviewUrl::External(parsed))
         .data_directory(profile_dir)
-        .initialization_script(PLAYER_INIT_SCRIPT)
+        .initialization_script_for_all_frames(PLAYER_INIT_SCRIPT)
         .on_document_title_changed(move |_webview, title| {
             let cleaned = clean_page_title(&title, &title_service);
             if cleaned.is_empty() {
@@ -1912,7 +2018,7 @@ fn launch_external_inner(
     if let Some(pid) = existing_pid {
         win::focus_window(pid);
         if cfg_now.minimize_on_watch {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_window("main") {
                 let _ = window.minimize();
             }
         }
@@ -1988,7 +2094,7 @@ fn launch_external_inner(
     // Minimize before the monitor starts, so an instant crash can still bring
     // the hub back.
     if cfg_now.minimize_on_watch {
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.get_window("main") {
             let _ = window.minimize();
         }
     }
@@ -2025,7 +2131,7 @@ fn focus_player_inner(app: &AppHandle, st: &AppState, service_id: &str) -> Resul
     }
     let minimize = st.config.lock().unwrap().minimize_on_watch;
     if minimize {
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.get_window("main") {
             let _ = window.minimize();
         }
     }
@@ -2235,7 +2341,7 @@ fn clear_discover_cache() {
 
 #[tauri::command]
 fn ui_ready(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -2917,7 +3023,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             let window = app
-                .get_webview_window("main")
+                .get_window("main")
                 .ok_or_else(|| "The main window could not be created.".to_string())?;
 
             let close_handle = handle.clone();

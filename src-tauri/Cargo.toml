@@ -1,6 +1,6 @@
 [package]
 name = "streamhub"
-version = "0.2.3"
+version = "0.2.4"
 description = "A quiet, lightweight home for your streaming subscriptions."
 authors = ["Issac John"]
 edition = "2021"
