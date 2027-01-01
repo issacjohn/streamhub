@@ -4,7 +4,7 @@
 
 StreamHub is a single-window home for the subscriptions you already pay for. Each service opens its **official website** in an embedded WebView2 player inside StreamHub, with a slim player bar and an instant tab strip on top. StreamHub does not host, record, decrypt, proxy or redistribute video, has no login forms, and never sees provider passwords: sign-in happens on the provider's own page, playback and DRM stay with the provider, and each service keeps its own persistent browser profile so you stay signed in between launches. There is no telemetry, no ads and no background services.
 
-Current version: 0.2.6. Platform: Windows 10/11 x64 (WebView2 Runtime required; preinstalled on Windows 11). License: MIT. Author: Issac John.
+Current version: 0.2.7. Platform: Windows 10/11 x64 (WebView2 Runtime required; preinstalled on Windows 11). License: MIT. Author: Issac John.
 
 ## Download
 

@@ -89,13 +89,13 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 **Download:** [**StreamHub — latest release**](https://github.com/issacjohn/streamhub/releases/latest) (installer, portable exe and zip are attached to every release).
 
-**Installer (recommended):** download **`StreamHub-Setup-0.2.6.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
+**Installer (recommended):** download **`StreamHub-Setup-0.2.7.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
 
 - App: `%LOCALAPPDATA%\Programs\StreamHub\StreamHub.exe`
 - Shortcuts: Start Menu → StreamHub, and a Desktop shortcut (optional in the wizard)
 - Uninstall: Windows Settings → Apps → StreamHub (or Start Menu → Uninstall StreamHub). Your sign-ins and settings in `%APPDATA%\StreamHub` / `%LOCALAPPDATA%\StreamHub` are kept if you reinstall later.
 
-**Portable:** prefer no installer? Download **`StreamHub_0.2.6_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
+**Portable:** prefer no installer? Download **`StreamHub_0.2.7_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
 
 **First run:** pick a service on Home (or Manage → Add a subscription). Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
