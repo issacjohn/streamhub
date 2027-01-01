@@ -49,6 +49,7 @@ const PLAYER_INIT_SCRIPT: &str = r#"
   var suppressPlayUntil = 0;
   var appFs = false;
   var peekReq = false;
+  var cinemaHintShown = false;
 
   function post(msg) {
     try {
@@ -74,6 +75,54 @@ const PLAYER_INIT_SCRIPT: &str = r#"
 
     window.__shSetPeek = function (on) {
       if (!on) peekReq = false;
+    };
+
+    // One-time, self-dismissing tip shown inside the page the first time
+    // Cinema mode starts (no StreamHub chrome is visible then otherwise).
+    window.__shShowCinemaHint = function () {
+      try {
+        if (cinemaHintShown) return;
+        cinemaHintShown = true;
+        var host = document.createElement("div");
+        host.setAttribute("data-streamhub-hint", "cinema");
+        host.style.cssText = "all: initial; position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 2147483647; pointer-events: none; font-family: Inter, 'Segoe UI', system-ui, sans-serif;";
+        var root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+        var wrap = document.createElement("div");
+        wrap.style.cssText = "display:flex;align-items:center;gap:10px;padding:9px 14px 9px 10px;border-radius:14px;background:rgba(12,14,22,.94);border:1px solid rgba(242,193,78,.38);box-shadow:0 18px 48px -18px rgba(0,0,0,.9);color:#f4f1e9;opacity:0;transform:translateY(-8px);transition:opacity .28s ease,transform .28s ease;max-width:calc(100vw - 32px);";
+        var badge = document.createElement("span");
+        badge.style.cssText = "display:grid;place-items:center;width:26px;height:26px;border-radius:8px;background:rgba(242,193,78,.16);border:1px solid rgba(242,193,78,.4);flex-shrink:0;";
+        var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", "15"); svg.setAttribute("height", "15"); svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none"); svg.setAttribute("stroke", '#ffd97a'); svg.setAttribute("stroke-width", "1.9");
+        svg.setAttribute("stroke-linecap", "round"); svg.setAttribute("stroke-linejoin", "round");
+        var rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", "3"); rect.setAttribute("y", "4.5"); rect.setAttribute("width", "18"); rect.setAttribute("height", "15"); rect.setAttribute("rx", "2.6");
+        var tri = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        tri.setAttribute("d", "M10 8.2l5.4 3.8-5.4 3.8z"); tri.setAttribute("fill", '#ffd97a'); tri.setAttribute("stroke", "none");
+        svg.appendChild(rect); svg.appendChild(tri); badge.appendChild(svg);
+        var text = document.createElement("span");
+        text.style.cssText = "display:flex;flex-direction:column;gap:1px;line-height:1.3;min-width:0;";
+        var strong = document.createElement("strong");
+        strong.style.cssText = "font-size:12.5px;font-weight:650;letter-spacing:-.01em;color:#f4f1e9;";
+        strong.textContent = "Cinema mode";
+        var sub = document.createElement("span");
+        sub.style.cssText = "font-size:11.5px;color:#c4c0cb;";
+        sub.textContent = "Move the mouse to the top edge for controls \u00b7 Esc returns to the app";
+        text.appendChild(strong); text.appendChild(sub);
+        wrap.appendChild(badge); wrap.appendChild(text);
+        if (root === host) host.appendChild(wrap); else root.appendChild(wrap);
+        (document.body || document.documentElement).appendChild(host);
+        var reduce = false;
+        try { reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
+        requestAnimationFrame(function () {
+          wrap.style.opacity = "1";
+          wrap.style.transform = "translateY(0)";
+        });
+        setTimeout(function () {
+          if (!reduce) { wrap.style.opacity = "0"; wrap.style.transform = "translateY(-8px)"; }
+          setTimeout(function () { try { host.remove(); } catch (e) {} }, reduce ? 0 : 340);
+        }, 5400);
+      } catch (e) {}
     };
 
     window.__shHide = function () {
@@ -260,6 +309,43 @@ const PLAYER_INIT_SCRIPT: &str = r#"
     return "";
   }
 
+  function anyPlaying() {
+    try {
+      var nodes = document.querySelectorAll("video, audio");
+      for (var i = 0; i < nodes.length; i++) {
+        var m = nodes[i];
+        if (!m.paused && !m.ended && m.readyState >= 2 && m.currentTime > 0.05) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function posterOf() {
+    try {
+      var vids = document.querySelectorAll("video[poster]");
+      for (var i = 0; i < vids.length; i++) {
+        var p = vids[i].poster || "";
+        if (p.indexOf("https://") === 0) return p;
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  function youtubeThumb() {
+    try {
+      var host = location.hostname.toLowerCase();
+      var isYt = host === "youtube.com" || host.slice(-12) === ".youtube.com" || host === "youtu.be";
+      if (!isYt) return "";
+      var id = "";
+      if (host === "youtu.be") id = location.pathname.slice(1).split("/")[0];
+      else {
+        try { id = new URLSearchParams(location.search).get("v") || ""; } catch (e) { id = ""; }
+      }
+      if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) return "";
+      return "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+    } catch (e) { return ""; }
+  }
+
   function snapshot() {
     var t = "", ar = "", al = "", a = "";
     try {
@@ -273,19 +359,23 @@ const PLAYER_INIT_SCRIPT: &str = r#"
     } catch (e) {}
     var p = "";
     try { p = document.title || ""; } catch (e) {}
+    var playing = anyPlaying();
     var o = "";
-    if (!a && (t || p)) {
-      // Only fall back to the page's share image when it clearly belongs to a
-      // title context; generic brand art is rejected by the native side.
+    if (!a && t) {
+      // Page share image is only a last resort when the Media Session names
+      // the title; the native side rejects generic brand banners.
       o = ogImage();
     }
-    return { t: t, ar: ar, al: al, a: a, p: p, o: o, u: String(location.href || "") };
+    return {
+      t: t, ar: ar, al: al, a: a, p: p, o: o, u: String(location.href || ""),
+      pl: playing ? 1 : 0, poster: posterOf(), yt: youtubeThumb(),
+    };
   }
 
   function send(force) {
     try {
       var meta = snapshot();
-      var sig = meta.t + "\n" + meta.ar + "\n" + meta.al + "\n" + meta.a + "\n" + meta.o + "\n" + meta.p;
+      var sig = meta.t + "\n" + meta.ar + "\n" + meta.al + "\n" + meta.a + "\n" + meta.o + "\n" + meta.p + "\n" + meta.u + "\n" + meta.pl + "\n" + meta.poster + "\n" + meta.yt;
       if (!force && sig === lastSig) return;
       lastSig = sig;
       post("SHMETA:" + JSON.stringify(meta));
@@ -318,6 +408,7 @@ const PLAYER_RESUME_JS: &str = "(function(){try{if(window.__shShow)window.__shSh
 const PLAYER_FS_ON_JS: &str = "(function(){try{if(window.__shSetAppFs)window.__shSetAppFs(true);}catch(e){}})();";
 const PLAYER_FS_OFF_JS: &str = "(function(){try{if(window.__shSetAppFs)window.__shSetAppFs(false);}catch(e){}})();";
 const PLAYER_PEEK_OFF_JS: &str = "(function(){try{if(window.__shSetPeek)window.__shSetPeek(false);}catch(e){}})();";
+const PLAYER_CINEMA_HINT_JS: &str = "(function(){try{if(window.__shShowCinemaHint)window.__shShowCinemaHint();}catch(e){}})();";
 
 // ---------------------------------------------------------------------------
 // Paths and small helpers
@@ -413,12 +504,17 @@ struct Config {
     last_urls: BTreeMap<String, String>,
     last_titles: BTreeMap<String, String>,
     last_artwork: BTreeMap<String, String>,
+    /// Title for which the current thumbnail was fetched (or fallback lookup
+    /// was attempted), so the same lookup is not repeated on every poll.
+    last_artwork_title: BTreeMap<String, String>,
     last_played: Option<LastPlayed>,
     last_update_check: u64,
     skipped_version: String,
     /// What happens when a video starts playing: "windowed", "cinema" (hide
     /// the StreamHub chrome in the app window) or "fullscreen" (whole screen).
     play_mode: String,
+    /// One-time in-page tip explaining Cinema mode / peek / Esc.
+    cinema_hint_seen: bool,
 }
 
 impl Default for Config {
@@ -441,10 +537,12 @@ impl Default for Config {
             last_urls: BTreeMap::new(),
             last_titles: BTreeMap::new(),
             last_artwork: BTreeMap::new(),
+            last_artwork_title: BTreeMap::new(),
             last_played: None,
             last_update_check: 0,
             skipped_version: String::new(),
             play_mode: "cinema".to_string(),
+            cinema_hint_seen: false,
         }
     }
 }
@@ -499,9 +597,24 @@ fn load_config() -> Config {
     for (id, cleaned) in stale {
         if cleaned.is_empty() {
             cfg.last_titles.remove(&id);
+            // If the saved "title" was really a landing-page slogan, any cover
+            // saved alongside it is a generic brand banner too.
+            cfg.last_artwork.remove(&id);
+            cfg.last_artwork_title.remove(&id);
         } else {
             cfg.last_titles.insert(id, cleaned);
         }
+    }
+    // Brand banners that older builds saved from og:image are not video covers.
+    let generic_art: Vec<String> = cfg
+        .last_artwork
+        .iter()
+        .filter(|(_, url)| is_generic_brand_artwork(url))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in generic_art {
+        cfg.last_artwork.remove(&id);
+        cfg.last_artwork_title.remove(&id);
     }
     cfg
 }
@@ -1067,6 +1180,23 @@ fn set_player_cinema_inner(app: &AppHandle, st: &AppState, enabled: bool) -> Res
                     let _ = webview.eval(PLAYER_PEEK_OFF_JS);
                 }
             }
+            let show_hint = {
+                let mut cfg = st.config.lock().unwrap();
+                if cfg.cinema_hint_seen {
+                    false
+                } else {
+                    cfg.cinema_hint_seen = true;
+                    let _ = save_config(&cfg);
+                    true
+                }
+            };
+            if show_hint {
+                if let Some(label) = active_webview_label(st) {
+                    if let Some(webview) = app.get_webview(&label) {
+                        let _ = webview.eval(PLAYER_CINEMA_HINT_JS);
+                    }
+                }
+            }
             let _ = app.emit("player-chrome", ());
         }
     } else {
@@ -1529,6 +1659,13 @@ struct PlayerMetaMsg {
     o: String,
     #[serde(default)]
     u: String,
+    /// 1 while a <video>/<audio> is actually playing (not paused/ended).
+    #[serde(default)]
+    pl: u8,
+    #[serde(default)]
+    poster: String,
+    #[serde(default)]
+    yt: String,
 }
 
 fn set_last_title(st: &AppState, service_id: &str, title: &str) {
@@ -1603,111 +1740,219 @@ fn handle_player_play(app: &AppHandle, st: &AppState, service_id: &str) {
 
 /// Handle Media Session metadata posted by an embedded player page: remember
 /// the real video name and download the official cover artwork for Continue.
-fn handle_player_meta(st: &AppState, service_id: &str, raw: &str) {
-    let Ok(msg) = serde_json::from_str::<PlayerMetaMsg>(raw) else {
-        return;
-    };
-    let meta_title = {
-        let t = clean_page_title(&msg.t, service_id);
-        if !t.is_empty() {
-            t
-        } else {
-            let ar = clean_page_title(&msg.ar, service_id);
-            if !ar.is_empty() {
-                ar
-            } else {
-                clean_page_title(&msg.p, service_id)
+/// Brand banners / logos that are not video covers (saved by older builds or
+/// occasionally exposed as og:image on landing pages).
+fn is_generic_brand_artwork(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.contains("yt_1200.png")
+        || lower.contains("cr_og_image.png")
+        || lower.contains("youtube.com/img/desktop/")
+        || lower.contains("s.ytimg.com/")
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::new();
+    for b in value.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn normalized_title(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn titles_match(candidate: &str, wanted: &str) -> bool {
+    let a = normalized_title(candidate);
+    let b = normalized_title(wanted);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b || a.contains(&b) || b.contains(&a) {
+        return true;
+    }
+    // A season/collection name like "The Grand Tour, Season 1": compare the
+    // first 3 words against the wanted title's first 3 words.
+    let aw: Vec<&str> = a.split(' ').take(3).collect();
+    let bw: Vec<&str> = b.split(' ').take(3).collect();
+    aw.len() >= 2 && aw == bw
+}
+
+fn pick_itunes_artwork(value: &serde_json::Value, title: &str) -> Option<String> {
+    let results = value.get("results")?.as_array()?;
+    for item in results {
+        let collection = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+        let track = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+        let art = item.get("artworkUrl100").and_then(|v| v.as_str()).unwrap_or("");
+        if art.is_empty() {
+            continue;
+        }
+        let matches = titles_match(collection, title) || titles_match(track, title);
+        if !matches {
+            continue;
+        }
+        let big = art
+            .replace("100x100bb", "600x600bb")
+            .replace("100x100", "600x600");
+        if is_safe_artwork_url(&big) {
+            return Some(big);
+        }
+    }
+    None
+}
+
+/// Zero-config cover fallback: Apple's public iTunes Search catalog (TV seasons
+/// then movies) and TVMaze's free show catalog, matched by title.
+fn fetch_fallback_artwork(title: &str) -> Option<(String, Option<String>)> {
+    let q = url_encode(title);
+    for (media, entity) in [("tvShow", "tvSeason"), ("movie", "movie")] {
+        let url = format!(
+            "https://itunes.apple.com/search?term={q}&media={media}&entity={entity}&limit=8&country=US"
+        );
+        if let Ok(bytes) = net::get(&url, &[], 12) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if let Some(art) = pick_itunes_artwork(&value, title) {
+                    return Some((art, None));
+                }
             }
         }
-    };
-    if !meta_title.is_empty() {
-        set_last_title(st, service_id, &meta_title);
     }
-    // Prefer the official Media Session artwork. Fall back to the page's share
-    // image only when the media session actually names a title (so generic
-    // brand banners from home/landing pages never replace a cover).
-    let art = if !msg.a.is_empty() {
-        msg.a.trim().to_string()
-    } else if !meta_title.is_empty() {
-        msg.o.trim().to_string()
-    } else {
-        String::new()
+    let url = format!("https://api.tvmaze.com/singlesearch/shows?q={q}");
+    if let Ok(bytes) = net::get(&url, &[], 12) {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
+                if titles_match(name, title) {
+                    let img = value
+                        .pointer("/image/original")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| value.pointer("/image/medium").and_then(|v| v.as_str()));
+                    if let Some(src) = img {
+                        let src = match src.strip_prefix("http://") {
+                            Some(rest) => format!("https://{rest}"),
+                            None => src.to_string(),
+                        };
+                        if is_safe_artwork_url(&src) {
+                            return Some((src, None));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn artwork_url_token(url: &str) -> String {
+    format!("url:{url}")
+}
+
+fn artwork_lookup_token(title: &str) -> String {
+    format!("lookup:{title}")
+}
+
+/// Write downloaded bytes atomically over `<service>.jpg` after checking that
+/// they really are an image.
+fn store_artwork_file(tmp: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    let bytes = fs::read(tmp).map_err(|e| e.to_string())?;
+    if sniff_image_mime(&bytes).is_none() {
+        return Err("artwork was not an image".to_string());
+    }
+    let _ = fs::remove_file(dest);
+    fs::rename(tmp, dest).map_err(|e| e.to_string())
+}
+
+fn download_artwork_to_thumbnail(url: &str, referer: Option<&str>, sid: &str) -> Result<(), String> {
+    let safe = sanitize_id(sid);
+    if safe.is_empty() {
+        return Err("bad service id".to_string());
+    }
+    let dir = thumbnails_dir();
+    let _ = fs::create_dir_all(&dir);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let tmp = dir.join(format!("{safe}.{stamp}.tmp"));
+    let dest = dir.join(format!("{safe}.jpg"));
+    let referers: Vec<Option<&str>> = match referer.filter(|r| !r.is_empty()) {
+        Some(r) => vec![Some(r), None],
+        None => vec![None],
     };
-    if !is_safe_artwork_url(&art) {
+    let mut last_err = "artwork download failed".to_string();
+    for ref_url in referers {
+        match net::download_artwork(url, &tmp, ref_url) {
+            Ok(_) => match store_artwork_file(&tmp, &dest) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&tmp);
+                    return Ok(());
+                }
+                Err(e) => last_err = e,
+            },
+            Err(e) => last_err = e,
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    Err(last_err)
+}
+
+/// Download an artwork URL supplied by the page (Media Session artwork, derived
+/// YouTube thumbnail, video poster, or share image) for Continue. Falls back to
+/// a title lookup if the download fails.
+fn queue_artwork_download(st: &AppState, service_id: &str, url: &str, page_url: &str, title: &str) {
+    if !is_safe_artwork_url(url) || is_generic_brand_artwork(url) {
         return;
     }
+    let token = artwork_url_token(url);
     {
         let cfg = st.config.lock().unwrap();
-        if cfg.last_artwork.get(service_id).map(String::as_str) == Some(art.as_str()) {
+        if cfg.last_artwork.get(service_id).map(String::as_str) == Some(url) {
             return;
         }
     }
     {
         let mut pending = st.artwork_pending.lock().unwrap();
-        if pending.get(service_id).map(String::as_str) == Some(art.as_str()) {
+        if pending.get(service_id).map(String::as_str) == Some(token.as_str()) {
             return;
         }
-        pending.insert(service_id.to_string(), art.clone());
+        pending.insert(service_id.to_string(), token.clone());
     }
-
     let st2 = st.clone();
     let sid = service_id.to_string();
-    let page_url = if msg.u.starts_with("https://") || msg.u.starts_with("http://") {
-        msg.u.clone()
-    } else {
-        String::new()
-    };
+    let art = url.to_string();
+    let title_now = title.to_string();
+    let page_now = page_url.to_string();
     std::thread::spawn(move || {
-        // Tiny debounce so skimming through titles only downloads the cover
-        // the viewer settles on.
-        std::thread::sleep(Duration::from_millis(450));
+        // Tiny debounce so skimming through titles only downloads the cover the
+        // viewer settles on.
+        std::thread::sleep(Duration::from_millis(420));
         {
             let pending = st2.artwork_pending.lock().unwrap();
-            if pending.get(&sid).map(String::as_str) != Some(art.as_str()) {
+            if pending.get(&sid).map(String::as_str) != Some(token.as_str()) {
                 return;
             }
         }
-        let safe = sanitize_id(&sid);
-        let dir = thumbnails_dir();
-        let _ = fs::create_dir_all(&dir);
-        // Unique temp file per URL so racing downloads never clobber each other.
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let tmp = dir.join(format!("{safe}.{stamp}.tmp"));
-        let dest = dir.join(format!("{safe}.jpg"));
-        let mut result = Err("artwork download failed".to_string());
-        let referers: [Option<&str>; 2] = [
-            if page_url.is_empty() { None } else { Some(page_url.as_str()) },
-            None,
-        ];
-        for referer in referers {
-            if let Ok(_) = net::download_artwork(&art, &tmp, referer) {
-                match fs::read(&tmp) {
-                    Ok(bytes) if sniff_image_mime(&bytes).is_some() => {
-                        let _ = fs::remove_file(&dest);
-                        match fs::rename(&tmp, &dest) {
-                            Ok(()) => {
-                                result = Ok(());
-                                break;
-                            }
-                            Err(e) => result = Err(e.to_string()),
-                        }
-                    }
-                    _ => result = Err("artwork was not an image".to_string()),
-                }
-            }
-            let _ = fs::remove_file(&tmp);
-        }
-        let _ = fs::remove_file(&tmp);
+        let result = download_artwork_to_thumbnail(
+            &art,
+            if page_now.is_empty() { None } else { Some(page_now.as_str()) },
+            &sid,
+        );
         {
             let mut pending = st2.artwork_pending.lock().unwrap();
-            if pending.get(&sid).map(String::as_str) == Some(art.as_str()) {
+            if pending.get(&sid).map(String::as_str) == Some(token.as_str()) {
                 pending.remove(&sid);
             }
             // If a newer cover was requested while this one downloaded, let
-            // that newer download own the final thumbnail.
+            // that newer request own the final thumbnail.
             if pending.get(&sid).is_some() {
                 return;
             }
@@ -1715,9 +1960,171 @@ fn handle_player_meta(st: &AppState, service_id: &str, raw: &str) {
         if result.is_ok() {
             let mut cfg = st2.config.lock().unwrap();
             cfg.last_artwork.insert(sid.clone(), art.clone());
+            let effective_title = if title_now.is_empty() {
+                cfg.last_titles.get(&sid).cloned().unwrap_or_default()
+            } else {
+                title_now
+            };
+            if !effective_title.is_empty() {
+                cfg.last_artwork_title.insert(sid.clone(), effective_title);
+            }
             let _ = save_config(&cfg);
+        } else {
+            debug_log(&format!("artwork download failed sid={sid} err={result:?}"));
+            let t = {
+                let cfg = st2.config.lock().unwrap();
+                cfg.last_titles.get(&sid).cloned().unwrap_or_default()
+            };
+            if !t.is_empty() {
+                queue_title_artwork(&st2, &sid, &t);
+            }
         }
     });
+}
+
+/// Look up a cover for `title` in free public catalogs when the service did
+/// not expose usable artwork. The attempted title is remembered in
+/// `last_artwork_title` so the same title is not looked up repeatedly.
+fn queue_title_artwork(st: &AppState, service_id: &str, title: &str) {
+    let title = title.trim();
+    if title.is_empty() {
+        return;
+    }
+    let token = artwork_lookup_token(title);
+    {
+        let cfg = st.config.lock().unwrap();
+        if cfg.last_artwork_title.get(service_id).map(String::as_str) == Some(title) {
+            return;
+        }
+    }
+    {
+        let mut pending = st.artwork_pending.lock().unwrap();
+        if pending.get(service_id).map(String::as_str) == Some(token.as_str()) {
+            return;
+        }
+        pending.insert(service_id.to_string(), token.clone());
+    }
+    let st2 = st.clone();
+    let sid = service_id.to_string();
+    let title_owned = title.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(320));
+        {
+            let pending = st2.artwork_pending.lock().unwrap();
+            if pending.get(&sid).map(String::as_str) != Some(token.as_str()) {
+                return;
+            }
+        }
+        let found = fetch_fallback_artwork(&title_owned);
+        debug_log(&format!(
+            "fallback artwork lookup sid={sid} title={title_owned} found={}",
+            found.is_some()
+        ));
+        if let Some((url, referer)) = found {
+            {
+                let pending = st2.artwork_pending.lock().unwrap();
+                if pending.get(&sid).map(String::as_str) != Some(token.as_str()) {
+                    return;
+                }
+            }
+            if download_artwork_to_thumbnail(&url, referer.as_deref(), &sid).is_ok() {
+                {
+                    let mut pending = st2.artwork_pending.lock().unwrap();
+                    if pending.get(&sid).map(String::as_str) == Some(token.as_str()) {
+                        pending.remove(&sid);
+                    }
+                    if pending.get(&sid).is_some() {
+                        return;
+                    }
+                }
+                let mut cfg = st2.config.lock().unwrap();
+                cfg.last_artwork.insert(sid.clone(), url);
+                cfg.last_artwork_title.insert(sid.clone(), title_owned.clone());
+                let _ = save_config(&cfg);
+                return;
+            }
+            debug_log(&format!("fallback artwork download failed sid={sid}"));
+        }
+        {
+            let mut pending = st2.artwork_pending.lock().unwrap();
+            if pending.get(&sid).map(String::as_str) == Some(token.as_str()) {
+                pending.remove(&sid);
+            }
+            if pending.get(&sid).is_some() {
+                return;
+            }
+        }
+        let mut cfg = st2.config.lock().unwrap();
+        // A cover fetched for an older title must not stay attached to a new
+        // title that has no cover of its own. Fall back to the brand artwork.
+        let prev_title = cfg.last_artwork_title.get(&sid).cloned().unwrap_or_default();
+        if !prev_title.is_empty() && prev_title != title_owned && cfg.last_artwork.contains_key(&sid) {
+            cfg.last_artwork.remove(&sid);
+            let _ = fs::remove_file(thumbnails_dir().join(format!("{}.jpg", sanitize_id(&sid))));
+        }
+        cfg.last_artwork_title.insert(sid.clone(), title_owned);
+        let _ = save_config(&cfg);
+    });
+}
+
+fn handle_player_meta(st: &AppState, service_id: &str, raw: &str) {
+    let Ok(msg) = serde_json::from_str::<PlayerMetaMsg>(raw) else {
+        return;
+    };
+    let ms_title = {
+        let t = clean_page_title(&msg.t, service_id);
+        if !t.is_empty() {
+            t
+        } else {
+            clean_page_title(&msg.ar, service_id)
+        }
+    };
+    let page_title = clean_page_title(&msg.p, service_id);
+    let playing = msg.pl != 0;
+    // Only accept names from real playback: Media Session metadata (exposed
+    // while a video is loaded/playing) or the page title while media is
+    // actually playing. Landing pages never contribute titles.
+    let title = if !ms_title.is_empty() {
+        ms_title.clone()
+    } else if playing && !page_title.is_empty() {
+        page_title.clone()
+    } else {
+        String::new()
+    };
+    if !title.is_empty() {
+        set_last_title(st, service_id, &title);
+    }
+    let has_context = !ms_title.is_empty() || (playing && !page_title.is_empty());
+    if !has_context {
+        return;
+    }
+    // Cover candidates in quality order: Media Session artwork, the derived
+    // YouTube thumbnail, the video's poster frame, then the page share image
+    // only when the media session names the title (never generic brand art).
+    let candidate = if !msg.a.trim().is_empty() {
+        msg.a.trim().to_string()
+    } else if !msg.yt.trim().is_empty() {
+        msg.yt.trim().to_string()
+    } else if !msg.poster.trim().is_empty() {
+        msg.poster.trim().to_string()
+    } else if !ms_title.is_empty()
+        && !msg.o.trim().is_empty()
+        && !is_generic_brand_artwork(&msg.o)
+    {
+        msg.o.trim().to_string()
+    } else {
+        String::new()
+    };
+    let page_url = if msg.u.starts_with("https://") || msg.u.starts_with("http://") {
+        msg.u.clone()
+    } else {
+        String::new()
+    };
+    if is_safe_artwork_url(&candidate) {
+        queue_artwork_download(st, service_id, &candidate, &page_url, &title);
+    } else if !title.is_empty() {
+        queue_title_artwork(st, service_id, &title);
+    }
 }
 
 /// Turn a browser document title into a clean show/movie name.
@@ -1827,6 +2234,15 @@ fn clean_page_title(raw: &str, service_id: &str) -> String {
         || lower.contains("movies, specials")
         || lower.contains("start watching")
         || (lower.starts_with("try ") && lower.contains("free"))
+        // Landing page slogans (e.g. "Browse Apple TV Shows and Movies",
+        // "Popular Anime, Play Games & Shop Online") are not video names.
+        || lower.starts_with("browse ")
+        || lower.starts_with("popular anime")
+        || lower.contains("shop online")
+        || lower.contains("play games")
+        || lower.contains("tv shows and movies")
+        || lower.contains("movies and tv shows")
+        || lower.contains("streaming online")
     {
         return String::new();
     }
@@ -2119,24 +2535,11 @@ fn launch_embedded_inner(
     };
 
     let label = player_label(service_id);
-    let title_state = st.clone();
-    let title_service = service_id.to_string();
+    // Titles for Continue come only from the injected Media Session/playback
+    // script (see handle_player_meta), never from landing-page document titles.
     let builder = WebviewBuilder::new(label.as_str(), WebviewUrl::External(parsed))
         .data_directory(profile_dir)
-        .initialization_script_for_all_frames(PLAYER_INIT_SCRIPT)
-        .on_document_title_changed(move |_webview, title| {
-            let cleaned = clean_page_title(&title, &title_service);
-            if cleaned.is_empty() {
-                // Generic/landing titles are ignored so the last real video
-                // name stays available for Continue.
-                return;
-            }
-            let mut cfg = title_state.config.lock().unwrap();
-            if cfg.last_titles.get(&title_service).map(String::as_str) != Some(cleaned.as_str()) {
-                cfg.last_titles.insert(title_service.clone(), cleaned);
-                let _ = save_config(&cfg);
-            }
-        });
+        .initialization_script_for_all_frames(PLAYER_INIT_SCRIPT);
 
     // Start off-screen; present_active_tab moves it into view after the deck
     // knows about it, so there is no flash over the previous tab.
@@ -2484,6 +2887,7 @@ fn cleanup_config_for_removed_service(cfg: &mut Config, id: &str) {
     cfg.last_urls.remove(id);
     cfg.last_titles.remove(id);
     cfg.last_artwork.remove(id);
+    cfg.last_artwork_title.remove(id);
     if cfg.last_played.as_ref().map(|p| p.service_id.as_str()) == Some(id) {
         cfg.last_played = None;
     }
@@ -2855,6 +3259,7 @@ async fn reset_all_sessions(
             cfg.last_urls.clear();
             cfg.last_titles.clear();
             cfg.last_artwork.clear();
+            cfg.last_artwork_title.clear();
             cfg.last_played = None;
             save_config(&cfg)?;
         }
@@ -3335,4 +3740,61 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running StreamHub");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_titles_from_real_pages() {
+        assert_eq!(clean_page_title("Watch The Crown | Netflix Official Site", "netflix"), "The Crown");
+        assert_eq!(clean_page_title("Prime Video: The Boys - Season 3", "prime-video"), "The Boys - Season 3");
+        assert_eq!(clean_page_title("The Morning Show - Apple TV+", "apple-tv-plus"), "The Morning Show");
+        assert_eq!(clean_page_title("Deep Work Music - YouTube", "youtube"), "Deep Work Music");
+        assert_eq!(clean_page_title("Aakasam Lo Oka Tara", "netflix"), "Aakasam Lo Oka Tara");
+    }
+
+    #[test]
+    fn landing_page_slogans_are_not_titles() {
+        for raw in [
+            "Browse Apple TV Shows and Movies",
+            "Popular Anime, Play Games & Shop Online",
+            "Try Apple TV for Free and Start Watching Now",
+            "JioHotstar - Watch TV Shows, Movies, Specials, Live Cricket & Football",
+            "Netflix",
+            "Prime Video",
+            "Home",
+        ] {
+            assert_eq!(clean_page_title(raw, "netflix"), "", "should reject: {raw}");
+        }
+    }
+
+    #[test]
+    fn generic_brand_artwork_is_detected() {
+        assert!(is_generic_brand_artwork("https://www.youtube.com/img/desktop/yt_1200.png"));
+        assert!(is_generic_brand_artwork("https://www.crunchyroll.com/build/assets/img/cr_og_image.png"));
+        assert!(!is_generic_brand_artwork("https://occ-0-2794-2219.1.nflxso.net/dnm/api/v6/boxart.jpg"));
+        assert!(!is_generic_brand_artwork("https://i.ytimg.com/vi/dqE1uD8wJlU/hqdefault.jpg"));
+    }
+
+    #[test]
+    fn fallback_catalog_matching() {
+        assert_eq!(url_encode("The Grand Tour & more"), "The%20Grand%20Tour%20%26%20more");
+        assert!(titles_match("The Grand Tour", "The Grand Tour"));
+        assert!(titles_match("The Grand Tour, Season 1", "The Grand Tour"));
+        assert!(titles_match("Aakasam Lo Oka Tara", "Aakasam Lo Oka Tara"));
+        assert!(!titles_match("The Grand Budapest Hotel", "The Grand Tour"));
+        let payload: serde_json::Value = serde_json::from_str(
+            r#"{"results":[
+                {"collectionName":"Unrelated Show","artworkUrl100":"https://is1-ssl.mzstatic.com/a/100x100bb.jpg"},
+                {"collectionName":"The Grand Tour, Season 1","artworkUrl100":"https://is1-ssl.mzstatic.com/b/100x100bb.jpg"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_itunes_artwork(&payload, "The Grand Tour").as_deref(),
+            Some("https://is1-ssl.mzstatic.com/b/600x600bb.jpg")
+        );
+    }
 }

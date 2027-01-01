@@ -1353,3 +1353,38 @@ body.cinema-peek .player-title small { color: var(--gold-2); }
 @media (max-width: 1120px) {
   .player-sep { display: none; }
 }
+
+/* Discover: your apps' own Discover (no TMDB key needed) */
+.disc-apps-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; }
+.disc-apps-head .eyebrow { margin: 0 0 6px; }
+.disc-apps-head h2 { font-family: var(--font-ui); font-size: 24px; font-weight: 700; letter-spacing: -0.025em; color: #fff; margin: 0; }
+.disc-apps-lede { margin: 7px 0 0; max-width: 60ch; font-size: 13px; line-height: 1.55; color: var(--muted); }
+.disc-mode { flex-shrink: 0; }
+.disc-toolbar { display: flex; align-items: center; justify-content: flex-start; margin-bottom: 16px; }
+.disc-app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 14px; }
+.disc-app-card {
+  position: relative; display: flex; flex-direction: column; padding: 0; overflow: hidden; text-align: left; color: inherit;
+  border-radius: 20px; border: 1px solid var(--line); background: var(--card);
+  transition: transform 0.22s var(--ease), border-color 0.22s ease, box-shadow 0.22s ease, background 0.22s ease;
+}
+.disc-app-card:hover { transform: translateY(-3px); border-color: rgba(255, 255, 255, 0.17); box-shadow: var(--shadow-card); background: var(--card-hover); }
+.disc-app-card:focus-visible { outline-offset: 2px; }
+.disc-app-art { display: block; height: 104px; }
+.disc-app-art .wordmark-wrap { left: 18px; bottom: 14px; zoom: 0.86; }
+.disc-app-go {
+  position: absolute; right: 14px; top: 14px; z-index: 3; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; background: rgba(7, 8, 12, 0.55); border: 1px solid rgba(255, 255, 255, 0.2); color: #fff;
+  backdrop-filter: blur(6px); opacity: 0.85; transition: opacity 0.16s ease, transform 0.16s var(--ease), background 0.16s ease;
+}
+.disc-app-go svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.disc-app-card:hover .disc-app-go { opacity: 1; transform: translateX(2px); background: rgba(7, 8, 12, 0.75); }
+.disc-app-body { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px 13px; }
+.disc-app-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.disc-app-text strong { font-size: 14px; font-weight: 650; letter-spacing: -0.015em; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.disc-app-text small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.disc-app-body .open-pill { flex-shrink: 0; }
+.disc-apps .tmdb-note { margin-top: 20px; }
+@media (prefers-reduced-motion: reduce) {
+  .disc-app-card, .disc-app-go { transition: none; }
+  .disc-app-card:hover { transform: none; }
+}

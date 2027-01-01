@@ -99,7 +99,7 @@
     updateInstalling: false,
     tmdbConnecting: false,
     discover: {
-      gen: 0, feed: null, loaded: false, loading: false, error: null, filter: "all", index: new Map(),
+      gen: 0, feed: null, loaded: false, loading: false, error: null, filter: "all", index: new Map(), mode: "tmdb",
     },
   };
 
@@ -1253,7 +1253,7 @@
     resetDiscoverState();
     applyPayload(p);
     if (state.view === "discover") {
-      if (p.config.tmdb_key) await loadDiscover(false);
+      if (p.config.tmdb_key && activeConnectedIds().length > 0 && state.discover.mode !== "apps") await loadDiscover(false);
       else renderDiscover();
     }
   }
@@ -1262,15 +1262,25 @@
     return `<div class="empty-state" style="margin-bottom: 24px">
       <div class="empty-icon">${icon("lock")}</div>
       <h3>Connect a service first</h3>
-      <p>Open a service from Home and sign in once inside StreamHub. It joins Continue, Discover and Settings automatically — and Discover then shows popular picks for the services you&rsquo;re actually signed in to.</p>
+      <p>Open a service from Home and sign in once inside StreamHub. It joins Home, Continue, Discover and Settings automatically &mdash; its own Discover page then appears here.</p>
       <button class="btn btn-primary" type="button" data-nav="home">${icon("play")} Browse services</button>
     </div>
-    <div class="note-box">${icon("info")}<div><strong>Why only connected services?</strong> Discover calls TMDB separately for each service you&rsquo;re signed in to, so the shelf only shows films and series you can actually watch. Connect another service and its row appears here.</div></div>`;
+    <div class="note-box">${icon("info")}<div><strong>Only your subscriptions.</strong> Discover only ever shows services you&rsquo;re signed in to: each one opens its own official Discover page, or &mdash; with an optional free TMDB key &mdash; adds popular picks into one shelf.</div></div>`;
+  }
+
+  function discoverAppsMode() {
+    const cfg = state.payload?.config;
+    if (!cfg) return true;
+    return !cfg.tmdb_key.trim() || state.discover.mode === "apps";
   }
 
   function enterDiscover() {
     renderRegionSelect();
-    if (!state.payload.config.tmdb_key || activeConnectedIds().length === 0) {
+    if (activeConnectedIds().length === 0) {
+      renderDiscover();
+      return;
+    }
+    if (discoverAppsMode()) {
       renderDiscover();
       return;
     }
@@ -1401,6 +1411,50 @@
     </section>`;
   }
 
+  function discoverModeHTML() {
+    const d = state.discover;
+    return `<div class="chips disc-mode" role="tablist" aria-label="Discover source">
+      <button class="chip ${d.mode === "apps" ? "is-active" : ""}" type="button" role="tab" aria-selected="${d.mode === "apps"}" data-disc-mode="apps">In your apps</button>
+      <button class="chip ${d.mode === "tmdb" ? "is-active" : ""}" type="button" role="tab" aria-selected="${d.mode === "tmdb"}" data-disc-mode="tmdb">Across apps &middot; TMDB</button>
+    </div>`;
+  }
+
+  function discoverAppsHTML() {
+    const cfg = state.payload.config;
+    const hasKey = !!cfg.tmdb_key.trim();
+    const d = state.discover;
+    const services = allServices().filter((svc) => isSignedIn(svc.id) && !isHidden(svc.id));
+    const modeSwitch = hasKey ? discoverModeHTML() : "";
+    const cards = services.map((svc, index) => `<button class="disc-app-card" type="button" data-disc-open="${esc(svc.id)}" style="${gradientStyle(svc)};--i:${index}" aria-label="Open Discover on ${esc(svc.name)}">
+        <span class="svc-art disc-app-art" data-art="${svc.custom ? "custom" : esc(svc.id)}">
+          <span class="art-deco" aria-hidden="true"></span>
+          <span class="wordmark-wrap">${wordmarkHTML(svc)}</span>
+          <span class="disc-app-go" aria-hidden="true">${icon("arrowRight")}</span>
+        </span>
+        <span class="disc-app-body">
+          <span class="disc-app-text"><strong>${esc(svc.name)}</strong><small>${svc.custom ? "Open the site to explore" : "Open its own Discover &amp; browse"}</small></span>
+          <span class="open-pill">Open ${icon("arrowRight")}</span>
+        </span>
+      </button>`).join("");
+    return `<div class="disc-apps">
+      <div class="disc-apps-head">
+        <div>
+          <p class="eyebrow">Your apps&rsquo; Discover</p>
+          <h2>Browse inside the apps you already pay for</h2>
+          <p class="disc-apps-lede">Each service keeps its own recommendations, trending rows and search on its official page. One click opens it right here in a tab.</p>
+        </div>
+        ${modeSwitch}
+      </div>
+      <div class="disc-app-grid">${cards}</div>
+      <div class="tmdb-note">
+        ${hasKey
+          ? `<span>Showing each app&rsquo;s own Discover. Switch to <strong>Across apps &middot; TMDB</strong> for ranked picks in one shelf.</span>`
+          : `<span>Want one unified shelf too? Add a free TMDB key in <button class="link-btn" type="button" data-disc-open-settings>Settings &rarr; Discover</button>. <button class="link-btn" type="button" data-open-external="${TMDB_KEY_URL}">Get a key</button></span>`}
+        <span>StreamHub never reads or scrapes provider accounts &mdash; it only opens their official pages.</span>
+      </div>
+    </div>`;
+  }
+
   function renderDiscover() {
     const body = $("discoverBody");
     if (!body || !state.payload) return;
@@ -1410,11 +1464,20 @@
     const hasServices = activeConnectedIds().length > 0;
     const d = state.discover;
     const filter = d.filter;
+    const appsMode = hasServices && (!hasKey || d.mode === "apps");
+    const actions = document.querySelector(".discover-actions");
+    if (actions) actions.classList.toggle("hidden", !hasKey || !hasServices || appsMode);
+    const ledeEl = $("discoverLede");
+    if (ledeEl) {
+      ledeEl.textContent = !hasKey
+        ? "Open each app\u2019s own Discover in a click \u2014 or add a free TMDB key for one unified shelf across your services."
+        : "Every app keeps its own Discover \u2014 or switch to one unified TMDB shelf across all your services.";
+    }
 
     // Header controls reflect state.
     const refreshBtn = $("discoverRefresh");
     if (refreshBtn) {
-      refreshBtn.disabled = !hasKey || !hasServices || d.loading;
+      refreshBtn.disabled = !hasKey || !hasServices || appsMode || d.loading;
       refreshBtn.classList.toggle("spinning", d.loading);
       refreshBtn.title = d.loading ? "Refreshing recommendations…" : "Refresh recommendations";
     }
@@ -1422,29 +1485,34 @@
       const active = chip.dataset.dtype === filter;
       chip.classList.toggle("is-active", active);
       chip.setAttribute("aria-pressed", active ? "true" : "false");
-      chip.disabled = !hasKey || !hasServices || !d.feed;
+      chip.disabled = !hasKey || !hasServices || appsMode || !d.feed;
     });
 
+    if (!hasServices) {
+      body.innerHTML = connectFirstPanelHTML();
+      return;
+    }
+    if (appsMode) {
+      body.innerHTML = discoverAppsHTML();
+      return;
+    }
     if (!hasKey) {
       body.innerHTML = setupPanelHTML();
       bindDiscoverSetup();
       return;
     }
-    if (!hasServices) {
-      body.innerHTML = connectFirstPanelHTML();
-      return;
-    }
+    const modeBar = `<div class="disc-toolbar">${discoverModeHTML()}</div>`;
     if (d.loading && !d.feed) {
-      body.innerHTML = discoverSkeletonHTML();
+      body.innerHTML = modeBar + discoverSkeletonHTML();
       return;
     }
     if (d.error && !d.feed) {
-      body.innerHTML = discoverErrorHTML(d.error, false);
+      body.innerHTML = modeBar + discoverErrorHTML(d.error, false);
       bindDiscoverError();
       return;
     }
     if (!d.feed) {
-      body.innerHTML = discoverSkeletonHTML();
+      body.innerHTML = modeBar + discoverSkeletonHTML();
       return;
     }
 
@@ -1460,7 +1528,7 @@
     d.index = index;
 
     const region = regionLabel(d.feed.region);
-    let html = "";
+    let html = modeBar;
     if (d.loading) html += `<div class="discover-loading-bar" aria-hidden="true"></div>`;
     if (d.error) html += discoverErrorHTML(d.error, true);
     if (!rows.length) {
@@ -1545,6 +1613,35 @@
   }
 
   function handleDiscoverBodyClick(ev) {
+    const modeBtn = ev.target.closest("[data-disc-mode]");
+    if (modeBtn) {
+      const mode = modeBtn.dataset.discMode;
+      const d = state.discover;
+      if (d.mode !== mode) {
+        d.mode = mode;
+        if (mode === "tmdb" && state.payload?.config.tmdb_key && activeConnectedIds().length > 0) {
+          if (!d.loaded && !d.loading) loadDiscover(false);
+          else renderDiscover();
+        } else {
+          renderDiscover();
+        }
+      }
+      return;
+    }
+    const discOpen = ev.target.closest("[data-disc-open]");
+    if (discOpen) {
+      handleOpenService(discOpen.dataset.discOpen, { home: true });
+      return;
+    }
+    const settingsLink = ev.target.closest("[data-disc-open-settings]");
+    if (settingsLink) {
+      switchView("settings");
+      setTimeout(() => {
+        const input = $("tmdbKeyInput");
+        if (input) { input.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" }); input.focus(); input.select(); }
+      }, 140);
+      return;
+    }
     const scrollBtn = ev.target.closest("[data-scroll]");
     if (scrollBtn) {
       const scroller = $("discoverBody")?.querySelector(`.poster-scroller[data-scroller="${scrollBtn.dataset.scroll}"]`);
@@ -1940,23 +2037,23 @@
         <div class="onboard-inner">
           <div class="onboard-brand"><img src="brand.svg" alt=""><span>StreamHub</span></div>
           <h2 class="display" id="onboardTitle">Your subscriptions,<br><em>one quiet place.</em></h2>
-          <p class="onboard-lede">You already pay for the services. StreamHub gives them one calm front door — without hosting, recording or touching your accounts.</p>
+          <p class="onboard-lede">You already pay for the services. StreamHub gives them one calm front door - without hosting, recording or touching your accounts.</p>
           <div class="onboard-steps">
             <div class="onboard-step">
               <span class="step-icon">${icon("lock")}</span>
-              <div><h3>Sign in inside StreamHub</h3><p>Netflix, Prime Video and the rest open on their official pages right inside this window. Your password goes only to them.</p></div>
+              <div><h3>Sign in once, inside StreamHub</h3><p>Netflix, Prime Video and the rest open on their official pages right inside this window. Your password goes only to them, and each session stays saved on this PC.</p></div>
             </div>
             <div class="onboard-step">
               <span class="step-icon">${icon("monitor")}</span>
-              <div><h3>Connected once, ready forever</h3><p>After you sign in, the service joins Continue, Discover and Settings automatically. Your session stays saved on this PC, so it won&rsquo;t ask again.</p></div>
+              <div><h3>Only your subscriptions, everywhere</h3><p>Once you&rsquo;re signed in, a service joins <strong>Your subscriptions</strong> on Home, plus Continue, Discover and the sidebar. Remove or add them anytime with Manage.</p></div>
             </div>
             <div class="onboard-step">
               <span class="step-icon">${icon("playCircle")}</span>
-              <div><h3>One player, always light</h3><p>One service runs at a time inside the app. Opening another closes the previous player, and each service keeps your exact place.</p></div>
+              <div><h3>Instant tabs and Cinema mode</h3><p>Open services stay loaded as tabs at the top, so switching is instant. Press play and Cinema mode fills the app window - move the mouse to the top edge for controls, or press Esc to return.</p></div>
             </div>
           </div>
           <div class="modal-actions between">
-            <span style="font-size:12px;color:var(--muted)">No provider passwords or payment details are stored. Ever.</span>
+            <span style="font-size:12px;color:var(--muted)">Nothing installs without asking.</span>
             <button class="btn btn-primary" type="button" id="onboardDone">Choose a service ${icon("arrowRight")}</button>
           </div>
         </div>`,
