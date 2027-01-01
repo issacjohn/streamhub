@@ -7,7 +7,9 @@ StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, 
 [![Download the latest release](https://img.shields.io/github/v/release/issacjohn/streamhub?style=for-the-badge&label=Download%20latest&color=4f46e5)](https://github.com/issacjohn/streamhub/releases/latest)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](#install)
 
-![StreamHub home screen](docs/screenshots/home.png)
+[![StreamHub in motion — instant tabs, Cinema mode, real Continue artwork, TMDB Discover, Manage and Settings](docs/screenshots/streamhub-features.gif)](docs/screenshots/streamhub-features.gif)
+
+*A 23-second tour of StreamHub — subscription-first Home, Continue with real artwork, instant tabs, Cinema mode with top-edge peek, TMDB Discover (Movies filter, scrolling rows, detail dialog), Manage and Settings.*
 
 ---
 
@@ -63,6 +65,9 @@ Netflix, Prime Video, Disney+ and the rest keep your exact episode, timestamp an
 
 Real screenshots of the running Windows app (`node scripts/screenshots.mjs` regenerates them; screenshots use a demo config with placeholder artwork):
 
+- **Motion tour:** [`docs/screenshots/streamhub-features.gif`](docs/screenshots/streamhub-features.gif) (shown at the top, 1200×675, ~7.4 MB) — regenerate with `node scripts/social-gif.mjs`.
+- **Still screenshots** (below) cover each view in detail.
+
 | Home — subscription-first | Continue — video names + artwork |
 |---|---|
 | ![Home](docs/screenshots/home.png) | ![Continue page](docs/screenshots/continue.png) |
@@ -89,13 +94,13 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 **Download:** [**StreamHub — latest release**](https://github.com/issacjohn/streamhub/releases/latest) (installer, portable exe and zip are attached to every release).
 
-**Installer (recommended):** download **`StreamHub-Setup-0.2.8.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
+**Installer (recommended):** download **`StreamHub-Setup-0.2.9.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
 
 - App: `%LOCALAPPDATA%\Programs\StreamHub\StreamHub.exe`
 - Shortcuts: Start Menu → StreamHub, and a Desktop shortcut (optional in the wizard)
 - Uninstall: Windows Settings → Apps → StreamHub (or Start Menu → Uninstall StreamHub). Your sign-ins and settings in `%APPDATA%\StreamHub` / `%LOCALAPPDATA%\StreamHub` are kept if you reinstall later.
 
-**Portable:** prefer no installer? Download **`StreamHub_0.2.8_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
+**Portable:** prefer no installer? Download **`StreamHub_0.2.9_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
 
 **First run:** pick a service on Home (or Manage → Add a subscription). Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
@@ -146,7 +151,7 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 - Empty until at least one service is connected.
 
 ### Discover
-- One shelf of popular movies and TV for each **connected built-in service** available in your region. Region selector, **All / Movies / TV** filter, refresh, and a detail dialog with synopsis, rating, trailer search and "Search on …" that opens the service's on-site search in the in-app player.
+- One shelf of popular movies and TV for each **connected built-in service** available in your region. Region selector, **All / Movies / TV** filter, refresh, and a detail dialog with synopsis, rating, trailer search and **Play on …** that opens the service's on-site search in the in-app player.
 - **Full rows for every filter:** each service fetches up to 20 popular movies *and* 20 popular TV shows, then interleaves them by popularity. **All** is a healthy mix and **Movies** / **TV** each show a full row instead of a handful of titles.
 - **Always fresh:** every time you open Discover (including coming back from another view) StreamHub asks TMDB for updated picks; the current rows stay visible while the new ones load. That is one provider lookup plus a movie and TV list per connected service. Results are also cached for non-forced loads.
 - Needs a free TMDB API key (v3 key or v4 read access token): profile → [API settings](https://www.themoviedb.org/settings/api). Stored locally and sent only to `api.themoviedb.org`. This product uses the TMDB API but is not endorsed or certified by TMDB. Without a key, Discover shows a short setup panel; with a key but no connected service, it asks you to connect one first.
@@ -227,7 +232,7 @@ The hub is small; the official streaming pages inside the embedded tabs are the 
 - Rust stable with the Windows target (built here with `rustc 1.100`, `x86_64-pc-windows-gnu`).
 - GNU toolchain needs `dlltool`/`windres`/MinGW binutils: `winget install BrechtSanders.WinLibs.POSIX.UCRT` (the build script finds it), or use MSVC.
 - Inno Setup 6 only for building the Windows installer: `winget install JRSoftware.InnoSetup` (the build script finds `ISCC.exe` and skips the installer when it's missing).
-- Node.js 22+ only for `scripts/screenshots.mjs`.
+- Node.js 22+ and Python with Pillow only for regenerating the docs screenshots / social GIF (`scripts/screenshots.mjs`, `scripts/social-gif.mjs`).
 - No frontend build step; UI is plain HTML/CSS/JS embedded by Tauri. Typography uses **Inter** everywhere (tight-tracked headings, Apple TV-style clean sans); Apple's SF Pro is not licensed for third-party redistribution.
 
 ```powershell
@@ -242,9 +247,10 @@ cargo build --manifest-path .\src-tauri\Cargo.toml
 # Unit tests (login detection, title cleanup, artwork fallback matching)
 cargo test --manifest-path .\src-tauri\Cargo.toml
 
-# Regenerate icons (Python + Pillow + numpy) / docs screenshots (Node 22+)
+# Regenerate icons (Python + Pillow + numpy) / docs screenshots (Node 22+) / social GIF (TMDB key in config + headless Edge + Pillow)
 python .\scripts\gen_icon.py
 node .\scripts\screenshots.mjs
+node .\scripts\social-gif.mjs
 ```
 
 `CARGO_TARGET_DIR` defaults to `%USERPROFILE%\streamhub-target` inside `scripts/build.ps1` so GNU `windres` doesn't see spaces in `OUT_DIR`.
@@ -273,7 +279,9 @@ streamhub/
 ├─ scripts/installer.iss     per-user installer (shortcuts, Apps & Features uninstaller)
 ├─ scripts/gen_icon.py       icon + brand.svg generator
 ├─ scripts/screenshots.mjs   real-app screenshots (CDP + client window capture)
-├─ docs/screenshots/         committed screenshots used in this README
+├─ scripts/social-gif.mjs    builds docs/screenshots/streamhub-features.gif (mock UI → stage → frames → Pillow)
+├─ scripts/social-gif/       GIF stage template, preview mock and encoder helper
+├─ docs/screenshots/         committed screenshots and the social GIF used in this README
 └─ design-system/            UI UX Pro Max notes
 ```
 

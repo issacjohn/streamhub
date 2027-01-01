@@ -1569,7 +1569,7 @@
   function openDetailModal(item, row, svc) {
     const isTv = item.media_type === "tv";
     const rating = Number(item.rating) > 0 ? Number(item.rating).toFixed(1) : "—";
-    const searchLabel = svc?.hasSearch ? `Search on ${row.service_name}` : `Open ${row.service_name}`;
+    const searchLabel = svc?.hasSearch ? `Play on ${row.service_name}` : `Open ${row.service_name}`;
     const entry = openModal({
       type: "detail",
       className: "modal-detail",
@@ -1592,7 +1592,7 @@
           </div>
           <p class="detail-overview">${esc(item.overview || "No synopsis is available for this title yet.")}</p>
           <div class="detail-actions">
-            <button class="btn btn-primary" type="button" id="detailOpen">${icon(svc?.hasSearch ? "search" : "play")} ${esc(searchLabel)}</button>
+            <button class="btn btn-primary" type="button" id="detailOpen">${icon("play")} ${esc(searchLabel)}</button>
             <button class="btn btn-ghost" type="button" id="detailTrailer">${icon("playCircle")} Watch trailer</button>
             ${svc?.hasSearch ? `<button class="btn btn-quiet" type="button" id="detailHome">Open ${esc(row.service_name)} home</button>` : ""}
           </div>

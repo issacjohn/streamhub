@@ -4,7 +4,7 @@
 
 StreamHub is a single-window home for the subscriptions you already pay for. Each service opens its **official website** in an embedded WebView2 player inside StreamHub, with a slim player bar and an instant tab strip on top. StreamHub does not host, record, decrypt, proxy or redistribute video, has no login forms, and never sees provider passwords: sign-in happens on the provider's own page, playback and DRM stay with the provider, and each service keeps its own persistent browser profile so you stay signed in between launches. There is no telemetry, no ads and no background services.
 
-Current version: 0.2.8. Platform: Windows 10/11 x64 (WebView2 Runtime required; preinstalled on Windows 11). License: MIT. Author: Issac John.
+Current version: 0.2.9. Platform: Windows 10/11 x64 (WebView2 Runtime required; preinstalled on Windows 11). License: MIT. Author: Issac John.
 
 ## Download
 
@@ -18,7 +18,7 @@ Current version: 0.2.8. Platform: Windows 10/11 x64 (WebView2 Runtime required; 
 - **Sign in once:** automatic connection detection (login route + cookie names only) marks a service Connected; an "I'm signed in" button is the manual fallback. Sessions persist per service in `%LOCALAPPDATA%\StreamHub\embedded\<service>\`.
 - **Subscription-first Home:** Home, Continue, Discover and the sidebar all follow the services you are signed in to. Manage lets you hide/show services on Home or add new ones.
 - **Continue with real names and artwork:** names come only from real playback — Media Session metadata, or the page title while a video is actually playing. Covers come from Media Session artwork, a derived YouTube thumbnail, the video poster, or a title lookup in the free iTunes Search and TVMaze catalogs. Landing-page slogans and generic brand banners are rejected (and older saved ones are cleaned up on startup).
-- **Discover:** a unified shelf of popular movies and TV for your connected built-in services via your own free TMDB API key. Each service row carries up to 20 movies *and* 20 TV shows interleaved by popularity, so All / Movies / TV filters all stay full. Picks refresh from TMDB every time Discover is opened (stale rows stay visible while loading). Includes region selector, refresh, and a detail dialog with "Search on …" that opens the service's on-site search in the player.
+- **Discover:** a unified shelf of popular movies and TV for your connected built-in services via your own free TMDB API key. Each service row carries up to 20 movies *and* 20 TV shows interleaved by popularity, so All / Movies / TV filters all stay full. Picks refresh from TMDB every time Discover is opened (stale rows stay visible while loading). Includes region selector, refresh, and a detail dialog with **Play on …** (opens the service's on-site search in the player).
 - **Playback memory:** live memory pill showing private memory for StreamHub and all embedded players; closing a tab frees its WebView2 immediately.
 - **Pop-out fallback:** optional troubleshooting button that opens the active service in a separate Edge/Chrome app window.
 - **In-app updates:** every launch checks GitHub Releases (toggleable), shows release notes, and offers Update & restart, Ignore this version or Later. The updater downloads the new Windows x64 exe, swaps it in place and relaunches without touching settings or sign-ins.
@@ -45,7 +45,7 @@ Current version: 0.2.8. Platform: Windows 10/11 x64 (WebView2 Runtime required; 
 ## Docs and links
 
 - [README](https://github.com/issacjohn/streamhub/blob/main/README.md): full documentation — features, usage, architecture, privacy, build instructions, release process and known limits.
-- [Screenshots](https://github.com/issacjohn/streamhub/tree/main/docs/screenshots): real screenshots of the running app (Home, Continue, player tabs, embedded player, Discover, Settings, onboarding).
+- [Screenshots](https://github.com/issacjohn/streamhub/tree/main/docs/screenshots): real screenshots of the running app (Home, Continue, player tabs, embedded player, Discover, Settings, onboarding) plus a 23-second motion tour GIF (`streamhub-features.gif`).
 - [Releases](https://github.com/issacjohn/streamhub/releases): all versions with release notes and downloadable installers/portable builds.
 - [Issues](https://github.com/issacjohn/streamhub/issues): bug reports and feature requests.
 - [Source code](https://github.com/issacjohn/streamhub): Rust backend in `src-tauri/`, UI in `ui/`, build and screenshot scripts in `scripts/`.

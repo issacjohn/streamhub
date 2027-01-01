@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StreamHub — features</title>
+<style>
+  @font-face {
+    font-family: 'Inter';
+    src: url('inter.woff2') format('woff2');
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: block;
+  }
+  :root {
+    --gold: #f2c14e;
+    --gold2: #ffd97a;
+    --ink: #f5f2ea;
+    --muted: #aba6b8;
+    --faint: #827d92;
+    --line: rgba(255, 255, 255, 0.09);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #07080d; overflow: hidden; }
+  body { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; }
+  #stage { position: relative; width: 1200px; height: 675px; overflow: hidden; background: #07080d; color: var(--ink); }
+  #stage em { font-style: normal; color: var(--gold2); }
+
+  .bg { position: absolute; inset: 0; background: #07080d; }
+  .bg-a { position: absolute; left: -180px; top: -240px; width: 860px; height: 800px; background: radial-gradient(closest-side, rgba(242, 193, 78, 0.13), rgba(242, 193, 78, 0.045) 52%, transparent 74%); }
+  .bg-b { position: absolute; right: -200px; bottom: -280px; width: 940px; height: 860px; background: radial-gradient(closest-side, rgba(74, 124, 196, 0.17), rgba(42, 82, 150, 0.055) 52%, transparent 74%); }
+  .bg-c { position: absolute; left: 38%; top: 30%; width: 560px; height: 520px; background: radial-gradient(closest-side, rgba(255, 255, 255, 0.035), transparent 70%); }
+  .bg-v { position: absolute; inset: 0; background: radial-gradient(125% 95% at 50% 46%, transparent 52%, rgba(0, 0, 0, 0.58) 100%); }
+
+  /* top bar (split scenes) */
+  #topbar { position: absolute; left: 42px; right: 42px; top: 28px; height: 36px; display: flex; align-items: center; justify-content: space-between; z-index: 35; opacity: 0; }
+  .tb-brand { display: flex; align-items: center; gap: 10px; }
+  .tb-brand img { width: 27px; height: 27px; border-radius: 8px; display: block; }
+  .tb-name { display: block; font-size: 14.5px; font-weight: 720; letter-spacing: -0.02em; color: #f3f0e8; line-height: 1.05; }
+  .tb-sub { display: block; font-size: 7.5px; font-weight: 620; letter-spacing: 0.22em; text-transform: uppercase; color: #8a859a; margin-top: 2px; }
+  .tb-meta { font-size: 9.5px; font-weight: 620; letter-spacing: 0.18em; text-transform: uppercase; color: #9690a6; display: flex; align-items: center; gap: 10px; }
+  .tb-dot { width: 3px; height: 3px; border-radius: 50%; background: #6f6a80; }
+
+  /* app window */
+  #window { position: absolute; left: 42px; top: 96px; width: 735px; height: 490px; border-radius: 18px; overflow: hidden; background: #0b0d13; z-index: 10; opacity: 0; transform-origin: 50% 50%; }
+  #windowInner { position: absolute; inset: 0; }
+  .shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top center; opacity: 0; display: block; }
+  .shot.cinema { object-position: bottom center; }
+  #peekStrip { position: absolute; left: 0; top: 0; width: 100%; height: 91.5px; overflow: hidden; z-index: 18; opacity: 0; pointer-events: none; }
+  #peekStrip img { display: block; width: 100%; height: auto; }
+  #winBorder { position: absolute; inset: 0; border-radius: inherit; border: 1px solid rgba(255, 255, 255, 0.13); pointer-events: none; z-index: 22; }
+
+  /* cinema caption (inside window so peek chrome can sit above it) */
+  #cinema { position: absolute; inset: 0; z-index: 16; opacity: 0; pointer-events: none; }
+  #cinema .scrim { position: absolute; top: 0; right: 0; bottom: 0; width: 720px; background: linear-gradient(270deg, rgba(5, 7, 12, 0.84) 0%, rgba(5, 7, 12, 0.55) 46%, transparent 100%); }
+  #cinema .inner { position: absolute; right: 56px; top: 176px; width: 458px; }
+  #cinema .eyebrow { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); }
+  #cinema .eyebrow::before { content: ""; width: 22px; height: 1px; background: currentColor; opacity: 0.8; }
+  #cinema h2 { margin: 0; font-size: 36px; line-height: 1.09; letter-spacing: -0.033em; font-weight: 760; color: #fff; text-shadow: 0 2px 26px rgba(0, 0, 0, 0.5); }
+  #cinema h2 em { font-style: normal; color: var(--gold2); }
+  #cinema .cine-sub { margin: 15px 0 0; font-size: 14.5px; line-height: 1.65; color: #d9d5e2; text-shadow: 0 1px 12px rgba(0, 0, 0, 0.5); }
+  #cinema kbd { display: inline-block; min-width: 32px; padding: 2px 8px 3px; border-radius: 6px; font-family: inherit; font-size: 11.5px; font-weight: 720; text-align: center; color: #fff; background: rgba(255, 255, 255, 0.13); border: 1px solid rgba(255, 255, 255, 0.24); box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35); vertical-align: 1px; }
+  #cinema .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  #cinema .chip { background: rgba(10, 12, 18, 0.52); border-color: rgba(255, 255, 255, 0.14); backdrop-filter: blur(6px); }
+
+  /* chips + rail */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; height: 31px; padding: 0 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.09); font-size: 12px; font-weight: 600; color: #e4e0ec; letter-spacing: -0.005em; white-space: nowrap; }
+  .chip i { width: 5px; height: 5px; border-radius: 50%; background: var(--gold); flex-shrink: 0; }
+
+  #rail { position: absolute; left: 808px; top: 0; width: 352px; height: 100%; z-index: 30; opacity: 0; }
+  .rail-panel { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); opacity: 0; will-change: transform, opacity; }
+  .rail-panel .eyebrow { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); }
+  .rail-panel .eyebrow::before { content: ""; width: 22px; height: 1px; background: currentColor; opacity: 0.8; }
+  .rail-panel h2 { margin: 0; font-size: 35px; line-height: 1.1; letter-spacing: -0.032em; font-weight: 760; color: #fff; text-wrap: balance; }
+  .rail-panel .body { margin: 16px 0 0; font-size: 14.5px; line-height: 1.62; color: #aaa5b8; max-width: 37ch; }
+  .rail-panel .chips { margin-top: 20px; }
+  .pbar-row { display: flex; gap: 6px; margin-top: 24px; }
+  .pbar { width: 26px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.13); overflow: hidden; }
+  .pbar i { display: block; height: 100%; width: 0; background: var(--gold); border-radius: 2px; opacity: 0; }
+
+  /* brand card (intro + outro) */
+  #brandCard { position: absolute; inset: 0; z-index: 45; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; opacity: 1; }
+  .bc-glow { position: absolute; width: 680px; height: 540px; left: 50%; top: 50%; transform: translate(-50%, -56%); background: radial-gradient(closest-side, rgba(242, 193, 78, 0.16), rgba(242, 193, 78, 0.05) 48%, transparent 72%); pointer-events: none; }
+  .bc-logo { width: 82px; height: 82px; border-radius: 22px; position: relative; box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08); margin-bottom: 20px; display: block; }
+  .bc-title { margin: 0; font-size: 48px; line-height: 1; letter-spacing: -0.04em; font-weight: 780; color: #fff; position: relative; }
+  .bc-tag { margin: 14px 0 0; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; color: #ece8df; position: relative; }
+  .bc-tag em { font-style: normal; color: var(--gold2); }
+  .bc-feats { margin: 18px 0 0; font-size: 13px; font-weight: 500; letter-spacing: 0.005em; color: #a8a2b9; position: relative; }
+  .bc-feats b { color: #5f5a70; font-weight: 400; margin: 0 8px; }
+  .bc-url { margin-top: 26px; display: inline-flex; align-items: center; gap: 10px; height: 42px; padding: 0 20px; border-radius: 999px; background: rgba(255, 255, 255, 0.055); border: 1px solid rgba(255, 255, 255, 0.12); font-size: 15px; font-weight: 650; letter-spacing: -0.01em; color: #f5f2ea; position: relative; box-shadow: 0 16px 40px -22px rgba(0, 0, 0, 0.9); }
+  .bc-url .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 4px rgba(242, 193, 78, 0.14); }
+  .bc-sub { margin: 14px 0 0; font-size: 10.5px; font-weight: 620; letter-spacing: 0.16em; text-transform: uppercase; color: #7e798f; position: relative; }
+
+  /* cursor + ripple */
+  #cursor { position: absolute; left: 0; top: 0; z-index: 70; opacity: 0; pointer-events: none; will-change: transform; transform-origin: 3px 2.2px; }
+  #cursor svg { display: block; width: 23px; height: 23px; filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55)); }
+  #ripple { position: absolute; left: 0; top: 0; z-index: 69; width: 0; height: 0; border-radius: 50%; border: 2px solid var(--gold2); opacity: 0; pointer-events: none; box-shadow: 0 0 16px rgba(242, 193, 78, 0.45); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="bg"><div class="bg-a"></div><div class="bg-b"></div><div class="bg-c"></div><div class="bg-v"></div></div>
+
+  <header id="topbar">
+    <div class="tb-brand">
+      <img src="brand.svg" alt="">
+      <div><span class="tb-name">StreamHub</span><span class="tb-sub">Screening room</span></div>
+    </div>
+    <div class="tb-meta">Free &amp; open source <span class="tb-dot"></span> Windows 10/11</div>
+  </header>
+
+  <div id="window">
+    <div id="windowInner"></div>
+    <div id="peekStrip"><img src="shots/cinema-peek.png" alt=""></div>
+    <div id="cinema">
+      <div class="scrim"></div>
+      <div class="inner">
+        <p class="eyebrow">04 / 06 &middot; Cinema mode</p>
+        <h2>Press play. The window <em>becomes the cinema.</em></h2>
+        <p class="cine-sub">Hover the top edge for controls. <kbd id="escKey">Esc</kbd> returns to the app.</p>
+        <div class="chips">
+          <span class="chip"><i></i>Windowed &middot; Cinema &middot; Fullscreen</span>
+          <span class="chip"><i></i>Top-edge peek</span>
+          <span class="chip"><i></i>Esc back to the app</span>
+        </div>
+      </div>
+    </div>
+    <div id="winBorder"></div>
+  </div>
+
+  <div id="rail"></div>
+
+  <div id="brandCard">
+    <div class="bc-glow"></div>
+    <img class="bc-logo" src="brand.svg" alt="">
+    <h1 class="bc-title">StreamHub</h1>
+    <p class="bc-tag">Every subscription. <em>One quiet window.</em></p>
+    <p class="bc-feats">12 built-in services + custom sites<b>&middot;</b>Instant tabs<b>&middot;</b>Cinema mode<b>&middot;</b>Continue<b>&middot;</b>Discover<b>&middot;</b>Updates</p>
+    <div class="bc-url"><span class="dot"></span>github.com/issacjohn/streamhub</div>
+    <p class="bc-sub">Free &amp; open source &middot; Windows 10/11</p>
+  </div>
+
+  <div id="ripple"></div>
+  <div id="cursor">
+    <svg viewBox="0 0 23 23" aria-hidden="true"><path d="M3 2.2 L3 18.6 L7.6 14.4 L10.8 21.4 L13.6 20.1 L10.5 13.3 L16.8 13.3 Z" fill="#ffffff" stroke="rgba(8,9,14,.92)" stroke-width="1.25" stroke-linejoin="round"/></svg>
+  </div>
+</div>
+<script>window.__MARKERS = /*__MARKERS__*/null;</script>
+<script>
+(function () {
+  'use strict';
+  const FPS_STEP = 0.07;
+  const M = window.__MARKERS;
+  const DURATION = 23.30;
+  const $ = (sel) => document.querySelector(sel);
+  const stage = $('#stage');
+  const win = $('#window');
+  const winInner = $('#windowInner');
+  const winBorder = $('#winBorder');
+  const peek = $('#peekStrip');
+  const cinema = $('#cinema');
+  const escKey = $('#escKey');
+  const rail = $('#rail');
+  const topbar = $('#topbar');
+  const brandCard = $('#brandCard');
+  const cursor = $('#cursor');
+  const ripple = $('#ripple');
+
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const ramp = (t, a, b) => clamp((t - a) / (b - a));
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const easeInQuad = (p) => p * p;
+  const easeInCubic = (p) => p * p * p;
+  const easeOutCubic = (p) => 1 - Math.pow(1 - p, 3);
+  const easeInOutCubic = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+  const easeInOutSine = (p) => -(Math.cos(Math.PI * p) - 1) / 2;
+
+  // ------------------------------------------------------------------ shots
+  const SHOT_NAMES = [
+    'home', 'continue', 'tabs4', 'tabs4-prime', 'cinema-hide', 'discover-all', 'settings', 'manage',
+    ...Array.from({ length: 17 }, (_, i) => `discover-scroll-${String(i).padStart(2, '0')}`),
+    ...Array.from({ length: 6 }, (_, i) => `discover-detail-${i}`),
+  ];
+  const shotEls = {};
+  for (const name of SHOT_NAMES) {
+    const img = document.createElement('img');
+    img.className = 'shot' + (name === 'cinema-hide' ? ' cinema' : '');
+    img.src = `shots/${name}.png`;
+    img.alt = '';
+    img.draggable = false;
+    winInner.appendChild(img);
+    shotEls[name] = img;
+  }
+
+  // ------------------------------------------------------------------ rail panels
+  const PANELS = {
+    home: {
+      step: '01', kicker: 'Your screening room',
+      title: 'Only your subscriptions, <em>front and center.</em>',
+      body: 'Sign in once inside each official site. Every service you use joins Home, Continue, Discover and the sidebar \u2014 and nothing else.',
+      chips: ['Subscription-first Home', 'Ready \u00b7 Open tab \u00b7 Playing', 'Sign in once, stay signed in'],
+    },
+    cont: {
+      step: '02', kicker: 'Continue',
+      title: 'Pick up where you <em>left off.</em>',
+      body: 'Real video names and official covers captured from actual playback \u2014 never landing-page slogans or generic brand banners.',
+      chips: ['Real titles + artwork', 'Resume in one click', 'Keeps your place per service'],
+    },
+    tabs: {
+      step: '03', kicker: 'Instant tabs',
+      title: 'Every service in <em>its own tab.</em>',
+      body: 'Open tabs stay loaded, so switching between Netflix, Prime Video and the rest takes about 40\u201350 ms. No reloads, no extra windows.',
+      chips: ['Instant switching', 'Up to 6 open tabs', 'Hidden tabs pause'],
+    },
+    disc: {
+      step: '05', kicker: 'Discover \u00b7 TMDB',
+      title: 'Find something <em>worth watching.</em>',
+      body: 'A full shelf of popular movies and shows for every connected service \u2014 refreshed from TMDB every time you open Discover.',
+      chips: ['Full Movies & TV rows', 'Refreshes every visit', 'Search on your service'],
+    },
+    your: {
+      step: '06', kicker: 'Your way',
+      title: 'Only your subscriptions. <em>Tuned your way.</em>',
+      body: 'Pick Windowed, Cinema or Fullscreen, manage what appears on Home, and install updates only when you say so.',
+      chips: ['Manage subscriptions', 'Playback modes', 'Update prompt at launch'],
+    },
+  };
+  const RAIL_DEFS = [
+    { key: 'home', from: 1.60, to: 4.52, scene: 0 },
+    { key: 'cont', from: 4.28, to: 7.07, scene: 1 },
+    { key: 'tabs', from: 6.83, to: 10.72, scene: 2 },
+    { key: 'disc', from: 13.84, to: 18.77, scene: 4 },
+    { key: 'your', from: 18.53, to: 21.32, scene: 5 },
+  ];
+  const railPanels = RAIL_DEFS.map((def) => {
+    const d = PANELS[def.key];
+    const el = document.createElement('div');
+    el.className = 'rail-panel';
+    el.dataset.key = def.key;
+    el.innerHTML = `<p class="eyebrow">${d.step} / 06 &middot; ${d.kicker}</p>
+      <h2>${d.title}</h2>
+      <p class="body">${d.body}</p>
+      <div class="chips">${d.chips.map((c) => `<span class="chip"><i></i>${c}</span>`).join('')}</div>
+      <div class="pbar-row">${Array.from({ length: 6 }, () => '<span class="pbar"><i></i></span>').join('')}</div>`;
+    rail.appendChild(el);
+    return { ...def, el };
+  });
+
+  // ------------------------------------------------------------------ timeline data
+  const SCENE_RANGES = [
+    [1.88, 4.40], [4.40, 6.95], [6.95, 10.40], [10.40, 14.05], [14.05, 18.65], [18.65, 21.20],
+  ];
+  const CLIPS = [
+    { name: 'home', start: 1.46, end: 4.64, fin: 0.34, fout: 0.24 },
+    { name: 'continue', start: 4.40, end: 7.16, fin: 0.32, fout: 0.24 },
+    { name: 'tabs4', start: 6.95, end: 8.53, fin: 0.30, fout: 0.09 },
+    { name: 'tabs4-prime', start: 8.44, end: 10.62, fin: 0.09, fout: 0.18 },
+    { name: 'cinema-hide', start: 10.42, end: 14.16, fin: 0.24, fout: 0.34 },
+    { name: 'discover-all', start: 13.82, end: 15.20, fin: 0.36, fout: 0.20 },
+    { name: 'settings', start: 18.48, end: 20.00, fin: 0.34, fout: 0.28 },
+    { name: 'manage', start: 19.70, end: 23.40, fin: 0.30, fout: 0 },
+  ];
+  const WIN_SPLIT = { x: 42, y: 96, w: 735, h: 490, r: 18 };
+  const WIN_FULL = { x: 0, y: 0, w: 1200, h: 675, r: 0 };
+  const SCROLL_START = 15.75;
+  const DETAIL_START = 17.50;
+
+  const CURSOR_KEYS = [
+    { t: 5.90, x: 600, y: 470, o: 0 },
+    { t: 6.08, x: 575, y: 455, o: 1 },
+    { t: 6.58, x: M.resume.x, y: M.resume.y, o: 1 },
+    { t: 6.96, x: M.resume.x, y: M.resume.y, o: 1 },
+    { t: 7.08, x: M.resume.x, y: M.resume.y, o: 0 },
+    { t: 7.48, x: 520, y: 390, o: 0 },
+    { t: 7.66, x: 505, y: 370, o: 1 },
+    { t: 8.22, x: M.primeTab.x, y: M.primeTab.y, o: 1 },
+    { t: 8.62, x: M.primeTab.x, y: M.primeTab.y, o: 1 },
+    { t: 8.86, x: M.primeTab.x, y: M.primeTab.y, o: 0 },
+    { t: 11.30, x: 840, y: 330, o: 0 },
+    { t: 11.46, x: 820, y: 318, o: 1 },
+    { t: 11.95, x: 640, y: 7, o: 1 },
+    { t: 12.74, x: 640, y: 7, o: 1 },
+    { t: 13.06, x: 520, y: 320, o: 1 },
+    { t: 13.22, x: 520, y: 320, o: 0 },
+    { t: 14.34, x: 640, y: 470, o: 0 },
+    { t: 14.52, x: 615, y: 450, o: 1 },
+    { t: 14.88, x: M.moviesChip.x, y: M.moviesChip.y, o: 1 },
+    { t: 15.12, x: M.moviesChip.x, y: M.moviesChip.y, o: 1 },
+    { t: 15.62, x: M.rowArrow.x, y: M.rowArrow.y, o: 1 },
+    { t: 15.92, x: M.rowArrow.x, y: M.rowArrow.y, o: 1 },
+    { t: 17.38, x: M.posterClick.x, y: M.posterClick.y, o: 1 },
+    { t: 17.52, x: M.posterClick.x, y: M.posterClick.y, o: 1 },
+    { t: 17.66, x: M.posterClick.x, y: M.posterClick.y, o: 0 },
+  ];
+  const CLICKS = [
+    { t: 6.74, x: M.resume.x, y: M.resume.y },
+    { t: 8.42, x: M.primeTab.x, y: M.primeTab.y },
+    { t: 14.96, x: M.moviesChip.x, y: M.moviesChip.y },
+    { t: 15.74, x: M.rowArrow.x, y: M.rowArrow.y },
+    { t: 17.46, x: M.posterClick.x, y: M.posterClick.y },
+  ];
+
+  // ------------------------------------------------------------------ helpers
+  function rectP(t) {
+    const EXP0 = 10.40, EXP1 = 11.02, SHR0 = 13.55, SHR1 = 14.12;
+    if (t <= EXP0) return 0;
+    if (t < EXP1) return easeInOutCubic(ramp(t, EXP0, EXP1));
+    if (t <= SHR0) return 1;
+    if (t < SHR1) return 1 - easeInOutCubic(ramp(t, SHR0, SHR1));
+    return 0;
+  }
+  function splitChrome(t) {
+    if (t < 1.42 || t > 21.5) return 0;
+    if (t < 1.95) return ramp(t, 1.46, 1.92);
+    if (t < 10.32) return 1;
+    if (t < 10.68) return 1 - ramp(t, 10.38, 10.66);
+    if (t < 13.68) return 0;
+    if (t < 14.10) return ramp(t, 13.72, 14.06);
+    if (t < 21.02) return 1;
+    return 1 - ramp(t, 21.06, 21.42);
+  }
+  function cursorAt(t) {
+    const k = CURSOR_KEYS;
+    if (t <= k[0].t || t >= k[k.length - 1].t) return { x: k[0].x, y: k[0].y, o: 0 };
+    for (let i = 0; i < k.length - 1; i++) {
+      const a = k[i], b = k[i + 1];
+      if (t >= a.t && t <= b.t) {
+        const u = (t - a.t) / (b.t - a.t);
+        const e = easeInOutSine(u);
+        return { x: lerp(a.x, b.x, e), y: lerp(a.y, b.y, e), o: lerp(a.o, b.o, u) };
+      }
+    }
+    return { x: 0, y: 0, o: 0 };
+  }
+
+  // ------------------------------------------------------------------ seek
+  function apply(t) {
+    // window rect + intro/outro transform
+    const rp = rectP(t);
+    const rect = {
+      x: lerp(WIN_SPLIT.x, WIN_FULL.x, rp), y: lerp(WIN_SPLIT.y, WIN_FULL.y, rp),
+      w: lerp(WIN_SPLIT.w, WIN_FULL.w, rp), h: lerp(WIN_SPLIT.h, WIN_FULL.h, rp),
+      r: lerp(WIN_SPLIT.r, WIN_FULL.r, rp),
+    };
+    const wIn = easeOutCubic(ramp(t, 1.44, 1.90));
+    const wOut = 1 - easeInOutCubic(ramp(t, 21.08, 21.52));
+    const wo = wIn * wOut;
+    const wy = (1 - wIn) * 18 + (1 - wOut) * 12;
+    const ws = 0.975 + 0.025 * wIn - (1 - wOut) * 0.022;
+    win.style.left = rect.x.toFixed(2) + 'px';
+    win.style.top = rect.y.toFixed(2) + 'px';
+    win.style.width = rect.w.toFixed(2) + 'px';
+    win.style.height = rect.h.toFixed(2) + 'px';
+    win.style.borderRadius = rect.r.toFixed(2) + 'px';
+    win.style.opacity = wo.toFixed(3);
+    win.style.transform = `translateY(${wy.toFixed(2)}px) scale(${ws.toFixed(4)})`;
+    const sh = 1 - rp;
+    win.style.boxShadow = `0 ${(28 * sh).toFixed(1)}px ${(64 * sh).toFixed(1)}px -16px rgba(0,0,0,${(0.78 * sh).toFixed(3)}), 0 ${(4 * sh).toFixed(1)}px ${(14 * sh).toFixed(1)}px rgba(0,0,0,${(0.35 * sh).toFixed(3)})`;
+    winBorder.style.opacity = sh.toFixed(3);
+
+    // shots
+    const op = {};
+    for (const clip of CLIPS) {
+      const fin = clip.fin > 0 ? easeInOutSine(ramp(t, clip.start, clip.start + clip.fin)) : 1;
+      const fout = clip.fout > 0 ? 1 - easeInOutSine(ramp(t, clip.end - clip.fout, clip.end)) : 1;
+      op[clip.name] = Math.max(op[clip.name] || 0, Math.min(fin, fout));
+    }
+    if (t >= 14.98 && t < 17.56) {
+      let idx = 0;
+      if (t >= SCROLL_START) idx = clamp(Math.round((t - SCROLL_START) / FPS_STEP), 0, 16);
+      const name = `discover-scroll-${String(idx).padStart(2, '0')}`;
+      const a = ramp(t, 15.00, 15.18);
+      const b = 1 - ramp(t, 17.44, 17.54);
+      op[name] = Math.max(op[name] || 0, a * b);
+    }
+    if (t >= 17.46 && t < 18.88) {
+      const di = clamp(Math.floor((t - DETAIL_START) / FPS_STEP + 0.001), 0, 5);
+      const name = `discover-detail-${di}`;
+      const a = ramp(t, 17.46, 17.56);
+      const b = 1 - ramp(t, 18.50, 18.86);
+      op[name] = Math.max(op[name] || 0, a * b);
+    }
+    for (const name of SHOT_NAMES) {
+      shotEls[name].style.opacity = (op[name] || 0).toFixed(3);
+    }
+
+    // peek chrome strip
+    const pk = clamp(easeOutCubic(ramp(t, 11.98, 12.24)) - easeInOutCubic(ramp(t, 12.88, 13.08)));
+    peek.style.opacity = pk > 0.002 ? '1' : '0';
+    peek.style.transform = `translateY(${(-104 * (1 - pk)).toFixed(2)}%)`;
+
+    // cinema caption
+    const cin = easeOutCubic(ramp(t, 10.98, 11.34));
+    const cout = 1 - easeInOutCubic(ramp(t, 13.26, 13.58));
+    const co = cin * cout;
+    cinema.style.opacity = co.toFixed(3);
+    cinema.style.transform = `translateY(${((1 - cin) * 14 - (1 - cout) * 10).toFixed(2)}px)`;
+    const pressU = ramp(t, 12.84, 13.04);
+    const pressed = pressU > 0 && pressU < 1 ? Math.sin(Math.PI * pressU) : 0;
+    if (pressed > 0.01) {
+      escKey.style.background = `rgba(242,193,78,${(0.55 + 0.37 * pressed).toFixed(3)})`;
+      escKey.style.borderColor = 'rgba(255,217,122,.9)';
+      escKey.style.color = '#15120a';
+      escKey.style.boxShadow = `0 ${(2 - 1.6 * pressed).toFixed(2)}px 0 rgba(0,0,0,.35), 0 0 ${(14 * pressed).toFixed(1)}px rgba(242,193,78,.45)`;
+      escKey.style.transform = `translateY(${(1.4 * pressed).toFixed(2)}px)`;
+    } else {
+      escKey.style.background = '';
+      escKey.style.borderColor = '';
+      escKey.style.color = '';
+      escKey.style.boxShadow = '';
+      escKey.style.transform = '';
+    }
+
+    // brand card
+    const bOut = 1 - easeInQuad(ramp(t, 1.30, 1.78));
+    const bIn = easeOutCubic(ramp(t, 21.16, 21.64));
+    const intro = t < 10;
+    const bo = intro ? bOut : bIn;
+    const bty = intro ? -(1 - bOut) * 10 : (1 - bIn) * 12;
+    const bsc = intro ? 1 - (1 - bOut) * 0.015 : 0.985 + 0.015 * bIn;
+    brandCard.style.opacity = bo.toFixed(3);
+    brandCard.style.transform = `translateY(${bty.toFixed(2)}px) scale(${bsc.toFixed(4)})`;
+    brandCard.style.visibility = bo > 0.002 ? 'visible' : 'hidden';
+
+    // topbar + rail
+    const sc = splitChrome(t);
+    topbar.style.opacity = sc.toFixed(3);
+    rail.style.opacity = sc.toFixed(3);
+    for (const p of railPanels) {
+      const fin = easeOutCubic(ramp(t, p.from, p.from + 0.28));
+      const fout = 1 - easeInCubic(ramp(t, p.to - 0.24, p.to));
+      const o = Math.min(fin, fout);
+      p.el.style.opacity = o.toFixed(3);
+      const dy = (1 - fin) * 14 - (1 - fout) * 10;
+      p.el.style.transform = `translateY(-50%) translateY(${dy.toFixed(2)}px)`;
+      const si = p.scene;
+      const [a0, a1] = SCENE_RANGES[si];
+      const prog = clamp((t - a0) / (a1 - a0));
+      const bars = p.el.querySelectorAll('.pbar');
+      bars.forEach((bar, j) => {
+        const fill = bar.firstElementChild;
+        if (j < si) { fill.style.width = '100%'; fill.style.opacity = '0.36'; }
+        else if (j === si) { fill.style.width = (prog * 100).toFixed(1) + '%'; fill.style.opacity = '1'; }
+        else { fill.style.width = '0%'; fill.style.opacity = '0'; }
+      });
+    }
+
+    // cursor
+    const cur = cursorAt(t);
+    cursor.style.opacity = cur.o.toFixed(3);
+    let press = 0;
+    for (const ck of CLICKS) {
+      const u = (t - (ck.t - 0.02)) / 0.20;
+      if (u > 0 && u < 1) press = Math.max(press, Math.sin(Math.PI * u));
+    }
+    const cscale = 1 - 0.15 * press;
+    cursor.style.transform = `translate(${(cur.x - 3).toFixed(2)}px, ${(cur.y - 2.2).toFixed(2)}px) scale(${cscale.toFixed(3)})`;
+
+    // ripple
+    let riO = 0, riR = 0, riX = 0, riY = 0;
+    for (const ck of CLICKS) {
+      const dt = t - ck.t;
+      if (dt >= 0 && dt <= 0.36) {
+        const u = dt / 0.36;
+        riR = 5 + easeOutCubic(u) * 27;
+        riO = 0.78 * (1 - u);
+        riX = ck.x; riY = ck.y;
+      }
+    }
+    if (riO > 0.01) {
+      ripple.style.opacity = riO.toFixed(3);
+      ripple.style.width = (riR * 2).toFixed(1) + 'px';
+      ripple.style.height = (riR * 2).toFixed(1) + 'px';
+      ripple.style.transform = `translate(${(riX - riR).toFixed(1)}px, ${(riY - riR).toFixed(1)}px)`;
+    } else {
+      ripple.style.opacity = '0';
+    }
+  }
+
+  window.__duration = DURATION;
+  window.__frameStep = FPS_STEP;
+  window.__seek = function (t) {
+    apply(t);
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(true); } };
+      requestAnimationFrame(() => requestAnimationFrame(fin));
+      setTimeout(fin, 90);
+    });
+  };
+  window.__times = [0, 1.6, 2.6, 3.8, 5.4, 6.7, 7.9, 8.5, 9.6, 10.8, 11.7, 12.5, 12.95, 13.9, 14.9, 15.6, 16.4, 17.2, 17.8, 18.3, 19.2, 20.4, 21.4, 22.6];
+  apply(0);
+  window.__ready = Promise.all(SHOT_NAMES.map((name) => new Promise((res) => {
+    const img = shotEls[name];
+    if (img.complete) res();
+    else { img.addEventListener('load', res, { once: true }); img.addEventListener('error', res, { once: true }); }
+  }))).then(() => document.fonts.ready).then(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => { apply(0); res(true); }))));
+})();
+</script>
+</body>
+</html>
