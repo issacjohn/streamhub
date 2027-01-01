@@ -4,6 +4,9 @@
 
 StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, Disney+, HBO Max, Apple TV+, JioHotstar, Hulu, YouTube, Crunchyroll, Paramount+, Peacock and any custom site **inside its own window**. Sign in once on each official page — StreamHub remembers the session, marks the service as connected, and brings it into Home, Continue, Discover and the sidebar automatically. Open services stay loaded as **instant tabs** at the top, and **Continue** shows the real video name and official cover artwork for each one. Built in **Rust** with Tauri, using the system WebView2 runtime.
 
+[![Download the latest release](https://img.shields.io/github/v/release/issacjohn/streamhub?style=for-the-badge&label=Download%20latest&color=4f46e5)](https://github.com/issacjohn/streamhub/releases/latest)
+[![Windows 10/11 x64](https://img.shields.io/badge/Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](#install)
+
 ![StreamHub home screen](docs/screenshots/home.png)
 
 ---
@@ -82,6 +85,8 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 ---
 
 ## Install
+
+**Download:** [**StreamHub — latest release**](https://github.com/issacjohn/streamhub/releases/latest) (installer, portable exe and zip are attached to every release).
 
 **Installer (recommended):** download **`StreamHub-Setup-0.2.5.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
 
