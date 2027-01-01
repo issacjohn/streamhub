@@ -4,7 +4,7 @@
 
 StreamHub is a single-window home for the subscriptions you already pay for. Each service opens its **official website** in an embedded WebView2 player inside StreamHub, with a slim player bar and an instant tab strip on top. StreamHub does not host, record, decrypt, proxy or redistribute video, has no login forms, and never sees provider passwords: sign-in happens on the provider's own page, playback and DRM stay with the provider, and each service keeps its own persistent browser profile so you stay signed in between launches. There is no telemetry, no ads and no background services.
 
-Current version: 0.2.7. Platform: Windows 10/11 x64 (WebView2 Runtime required; preinstalled on Windows 11). License: MIT. Author: Issac John.
+Current version: 0.2.8. Platform: Windows 10/11 x64 (WebView2 Runtime required; preinstalled on Windows 11). License: MIT. Author: Issac John.
 
 ## Download
 
@@ -18,11 +18,11 @@ Current version: 0.2.7. Platform: Windows 10/11 x64 (WebView2 Runtime required; 
 - **Sign in once:** automatic connection detection (login route + cookie names only) marks a service Connected; an "I'm signed in" button is the manual fallback. Sessions persist per service in `%LOCALAPPDATA%\StreamHub\embedded\<service>\`.
 - **Subscription-first Home:** Home, Continue, Discover and the sidebar all follow the services you are signed in to. Manage lets you hide/show services on Home or add new ones.
 - **Continue with real names and artwork:** names come only from real playback — Media Session metadata, or the page title while a video is actually playing. Covers come from Media Session artwork, a derived YouTube thumbnail, the video poster, or a title lookup in the free iTunes Search and TVMaze catalogs. Landing-page slogans and generic brand banners are rejected (and older saved ones are cleaned up on startup).
-- **Discover:** **Your apps' Discover** works with no setup — a card for each connected service opens its own official Discover/browse page in an in-app tab. Adding an optional free TMDB API key unlocks **Across apps · TMDB**: popular films and series for your connected built-in services, with region selector, All/Movies/TV filter, 6-hour cache and a detail dialog with "Search on …" that opens the service's on-site search in the player.
+- **Discover:** a unified shelf of popular movies and TV for your connected built-in services via your own free TMDB API key. Each service row carries up to 20 movies *and* 20 TV shows interleaved by popularity, so All / Movies / TV filters all stay full. Picks refresh from TMDB every time Discover is opened (stale rows stay visible while loading). Includes region selector, refresh, and a detail dialog with "Search on …" that opens the service's on-site search in the player.
 - **Playback memory:** live memory pill showing private memory for StreamHub and all embedded players; closing a tab frees its WebView2 immediately.
 - **Pop-out fallback:** optional troubleshooting button that opens the active service in a separate Edge/Chrome app window.
 - **In-app updates:** every launch checks GitHub Releases (toggleable), shows release notes, and offers Update & restart, Ignore this version or Later. The updater downloads the new Windows x64 exe, swaps it in place and relaunches without touching settings or sign-ins.
-- **Settings:** playback mode, connected services with per-service Reset sign-in, optional TMDB key, storage & sessions controls, update controls and about/support links.
+- **Settings:** playback mode, connected services with per-service Reset sign-in, TMDB key, storage & sessions controls, update controls and about/support links.
 
 ## How it works
 
@@ -39,7 +39,7 @@ Current version: 0.2.7. Platform: Windows 10/11 x64 (WebView2 Runtime required; 
 - Windows 10/11 x64 only; macOS is not implemented.
 - Memory scales with open tabs: each embedded streaming page can add several hundred MB; parked tabs are paused and the strip is capped at six.
 - Login detection is best-effort for popup/QR/modal sign-ins; use the "I'm signed in" button if auto-detection misses.
-- Discover's TMDB shelf requires a free TMDB API key and covers only connected built-in services in the selected region; **Your apps' Discover** works without a key and simply opens each connected service's official page. Custom services have no TMDB rows.
+- Discover requires a free TMDB API key and covers only connected built-in services in the selected region. Custom services have no TMDB rows. Each time Discover opens it queries TMDB (one provider lookup plus a movie and TV list per connected service).
 - Resume reopens the title page rather than an exact timestamp; the provider continues from its own saved position.
 
 ## Docs and links

@@ -36,8 +36,14 @@ pub struct DiscoverRow {
     pub items: Vec<DiscoverItem>,
 }
 
+/// Bump when the shape or selection of cached rows changes, so older cached
+/// feeds are refetched instead of shown.
+pub const FEED_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct DiscoverFeed {
+    #[serde(default)]
+    pub version: u32,
     pub fetched_at: u64,
     pub region: String,
     pub rows: Vec<DiscoverRow>,
@@ -143,6 +149,38 @@ fn discover_list(
     Ok(items)
 }
 
+/// Keep a full pool of movies *and* TV for each service, then interleave them
+/// by popularity so the All view is mixed and the Movies / TV filters each
+/// still have a full row (instead of a popularity-sorted TV-heavy top 16).
+fn interleave_items(mut movies: Vec<DiscoverItem>, mut shows: Vec<DiscoverItem>, limit_each: usize) -> Vec<DiscoverItem> {
+    let by_pop = |a: &DiscoverItem, b: &DiscoverItem| {
+        b.popularity
+            .partial_cmp(&a.popularity)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    };
+    movies.sort_by(by_pop);
+    shows.sort_by(by_pop);
+    movies.truncate(limit_each);
+    shows.truncate(limit_each);
+    let mut out = Vec::with_capacity(movies.len() + shows.len());
+    let mut movies = movies.into_iter();
+    let mut shows = shows.into_iter();
+    loop {
+        let m = movies.next();
+        let s = shows.next();
+        if let Some(item) = m.clone() {
+            out.push(item);
+        }
+        if let Some(item) = s.clone() {
+            out.push(item);
+        }
+        if m.is_none() && s.is_none() {
+            break;
+        }
+    }
+    out
+}
+
 fn fetch_row(
     api_key: &str,
     region: &str,
@@ -152,27 +190,27 @@ fn fetch_row(
 ) -> Result<DiscoverRow, String> {
     let movie = discover_list(api_key, region, provider_id, "movie", service_id, provider_name);
     let tv = discover_list(api_key, region, provider_id, "tv", service_id, provider_name);
-    let mut items: Vec<DiscoverItem> = Vec::new();
+    let mut movies: Vec<DiscoverItem> = Vec::new();
+    let mut shows: Vec<DiscoverItem> = Vec::new();
     let mut first_error: Option<String> = None;
     match movie {
-        Ok(mut list) => items.append(&mut list),
+        Ok(list) => movies = list,
         Err(e) => first_error = Some(e),
     }
     match tv {
-        Ok(mut list) => items.append(&mut list),
+        Ok(list) => shows = list,
         Err(e) => {
             if first_error.is_none() {
                 first_error = Some(e);
             }
         }
     }
-    if items.is_empty() {
+    if movies.is_empty() && shows.is_empty() {
         if let Some(e) = first_error {
             return Err(e);
         }
     }
-    items.sort_by(|a, b| b.popularity.partial_cmp(&a.popularity).unwrap_or(std::cmp::Ordering::Equal));
-    items.truncate(16);
+    let items = interleave_items(movies, shows, 20);
     Ok(DiscoverRow {
         service_id: service_id.to_string(),
         service_name: services::find_builtin(service_id)
@@ -291,7 +329,7 @@ pub fn cache_path(region: &str, allowed: &[String]) -> PathBuf {
 pub fn load_cache(region: &str, allowed: &[String]) -> Option<DiscoverFeed> {
     let bytes = std::fs::read(cache_path(region, allowed)).ok()?;
     let feed: DiscoverFeed = serde_json::from_slice(&bytes).ok()?;
-    if feed.region.eq_ignore_ascii_case(region) {
+    if feed.version == FEED_VERSION && feed.region.eq_ignore_ascii_case(region) {
         Some(feed)
     } else {
         None
@@ -302,4 +340,61 @@ pub fn save_cache(feed: &DiscoverFeed, allowed: &[String]) -> Result<(), String>
     std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec(feed).map_err(|e| e.to_string())?;
     std::fs::write(cache_path(&feed.region, allowed), bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: i64, media_type: &str, popularity: f64) -> DiscoverItem {
+        DiscoverItem {
+            id: format!("{media_type}-{id}"),
+            tmdb_id: id,
+            media_type: media_type.to_string(),
+            title: format!("Title {id}"),
+            overview: String::new(),
+            poster_url: String::new(),
+            backdrop_url: String::new(),
+            year: "2026".to_string(),
+            rating: 7.5,
+            popularity,
+            provider_service: "netflix".to_string(),
+            provider_name: "Netflix".to_string(),
+        }
+    }
+
+    #[test]
+    fn rows_keep_full_movie_and_tv_pools() {
+        let movies: Vec<DiscoverItem> = (0..25).map(|i| item(i, "movie", 100.0 - i as f64)).collect();
+        let shows: Vec<DiscoverItem> = (0..25).map(|i| item(100 + i, "tv", 200.0 - i as f64)).collect();
+        let out = interleave_items(movies, shows, 20);
+        assert_eq!(out.len(), 40);
+        assert_eq!(out.iter().filter(|i| i.media_type == "movie").count(), 20);
+        assert_eq!(out.iter().filter(|i| i.media_type == "tv").count(), 20);
+        // Interleaved: best movie, best show, second best movie, second best show...
+        assert_eq!(out[0].media_type, "movie");
+        assert_eq!(out[0].tmdb_id, 0);
+        assert_eq!(out[1].media_type, "tv");
+        assert_eq!(out[1].tmdb_id, 100);
+        assert_eq!(out[2].tmdb_id, 1);
+        assert_eq!(out[3].tmdb_id, 101);
+    }
+
+    #[test]
+    fn rows_handle_one_sided_or_small_pools() {
+        let movies: Vec<DiscoverItem> = (0..3).map(|i| item(i, "movie", i as f64)).collect();
+        let out = interleave_items(movies, Vec::new(), 20);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].tmdb_id, 2, "sorted by popularity, descending");
+        let out = interleave_items(vec![item(1, "movie", 1.0)], vec![item(2, "tv", 1.0), item(3, "tv", 2.0)], 20);
+        assert_eq!(out.iter().map(|i| i.tmdb_id).collect::<Vec<_>>(), vec![1, 3, 2]);
+    }
+
+    #[test]
+    fn old_cache_feeds_are_ignored() {
+        let old = r#"{"fetched_at":1,"region":"IN","rows":[]}"#;
+        let parsed: DiscoverFeed = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.version, 0);
+        assert_ne!(parsed.version, FEED_VERSION);
+    }
 }

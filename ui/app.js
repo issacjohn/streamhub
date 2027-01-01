@@ -99,7 +99,7 @@
     updateInstalling: false,
     tmdbConnecting: false,
     discover: {
-      gen: 0, feed: null, loaded: false, loading: false, error: null, filter: "all", index: new Map(), mode: "tmdb",
+      gen: 0, feed: null, loaded: false, loading: false, error: null, filter: "all", index: new Map(),
     },
   };
 
@@ -1253,7 +1253,7 @@
     resetDiscoverState();
     applyPayload(p);
     if (state.view === "discover") {
-      if (p.config.tmdb_key && activeConnectedIds().length > 0 && state.discover.mode !== "apps") await loadDiscover(false);
+      if (p.config.tmdb_key && activeConnectedIds().length > 0) await loadDiscover(false);
       else renderDiscover();
     }
   }
@@ -1262,30 +1262,23 @@
     return `<div class="empty-state" style="margin-bottom: 24px">
       <div class="empty-icon">${icon("lock")}</div>
       <h3>Connect a service first</h3>
-      <p>Open a service from Home and sign in once inside StreamHub. It joins Home, Continue, Discover and Settings automatically &mdash; its own Discover page then appears here.</p>
+      <p>Open a service from Home and sign in once inside StreamHub. It joins Continue, Discover and Settings automatically &mdash; and Discover then shows popular picks for the services you&rsquo;re actually signed in to.</p>
       <button class="btn btn-primary" type="button" data-nav="home">${icon("play")} Browse services</button>
     </div>
-    <div class="note-box">${icon("info")}<div><strong>Only your subscriptions.</strong> Discover only ever shows services you&rsquo;re signed in to: each one opens its own official Discover page, or &mdash; with an optional free TMDB key &mdash; adds popular picks into one shelf.</div></div>`;
-  }
-
-  function discoverAppsMode() {
-    const cfg = state.payload?.config;
-    if (!cfg) return true;
-    return !cfg.tmdb_key.trim() || state.discover.mode === "apps";
+    <div class="note-box">${icon("info")}<div><strong>Why only connected services?</strong> Discover calls TMDB separately for each service you&rsquo;re signed in to, so the shelf only shows films and series you can actually watch. Connect another service and its row appears here.</div></div>`;
   }
 
   function enterDiscover() {
     renderRegionSelect();
-    if (activeConnectedIds().length === 0) {
+    if (!state.payload.config.tmdb_key || activeConnectedIds().length === 0) {
       renderDiscover();
       return;
     }
-    if (discoverAppsMode()) {
-      renderDiscover();
-      return;
-    }
+    // Refresh from TMDB every time Discover is opened, including coming back
+    // from another view. The previous feed stays on screen while the new one
+    // loads, so the page never flashes empty.
     const d = state.discover;
-    if (!d.loaded && !d.loading) loadDiscover(false);
+    if (!d.loading) loadDiscover(true);
     else renderDiscover();
   }
 
@@ -1411,50 +1404,6 @@
     </section>`;
   }
 
-  function discoverModeHTML() {
-    const d = state.discover;
-    return `<div class="chips disc-mode" role="tablist" aria-label="Discover source">
-      <button class="chip ${d.mode === "apps" ? "is-active" : ""}" type="button" role="tab" aria-selected="${d.mode === "apps"}" data-disc-mode="apps">In your apps</button>
-      <button class="chip ${d.mode === "tmdb" ? "is-active" : ""}" type="button" role="tab" aria-selected="${d.mode === "tmdb"}" data-disc-mode="tmdb">Across apps &middot; TMDB</button>
-    </div>`;
-  }
-
-  function discoverAppsHTML() {
-    const cfg = state.payload.config;
-    const hasKey = !!cfg.tmdb_key.trim();
-    const d = state.discover;
-    const services = allServices().filter((svc) => isSignedIn(svc.id) && !isHidden(svc.id));
-    const modeSwitch = hasKey ? discoverModeHTML() : "";
-    const cards = services.map((svc, index) => `<button class="disc-app-card" type="button" data-disc-open="${esc(svc.id)}" style="${gradientStyle(svc)};--i:${index}" aria-label="Open Discover on ${esc(svc.name)}">
-        <span class="svc-art disc-app-art" data-art="${svc.custom ? "custom" : esc(svc.id)}">
-          <span class="art-deco" aria-hidden="true"></span>
-          <span class="wordmark-wrap">${wordmarkHTML(svc)}</span>
-          <span class="disc-app-go" aria-hidden="true">${icon("arrowRight")}</span>
-        </span>
-        <span class="disc-app-body">
-          <span class="disc-app-text"><strong>${esc(svc.name)}</strong><small>${svc.custom ? "Open the site to explore" : "Open its own Discover &amp; browse"}</small></span>
-          <span class="open-pill">Open ${icon("arrowRight")}</span>
-        </span>
-      </button>`).join("");
-    return `<div class="disc-apps">
-      <div class="disc-apps-head">
-        <div>
-          <p class="eyebrow">Your apps&rsquo; Discover</p>
-          <h2>Browse inside the apps you already pay for</h2>
-          <p class="disc-apps-lede">Each service keeps its own recommendations, trending rows and search on its official page. One click opens it right here in a tab.</p>
-        </div>
-        ${modeSwitch}
-      </div>
-      <div class="disc-app-grid">${cards}</div>
-      <div class="tmdb-note">
-        ${hasKey
-          ? `<span>Showing each app&rsquo;s own Discover. Switch to <strong>Across apps &middot; TMDB</strong> for ranked picks in one shelf.</span>`
-          : `<span>Want one unified shelf too? Add a free TMDB key in <button class="link-btn" type="button" data-disc-open-settings>Settings &rarr; Discover</button>. <button class="link-btn" type="button" data-open-external="${TMDB_KEY_URL}">Get a key</button></span>`}
-        <span>StreamHub never reads or scrapes provider accounts &mdash; it only opens their official pages.</span>
-      </div>
-    </div>`;
-  }
-
   function renderDiscover() {
     const body = $("discoverBody");
     if (!body || !state.payload) return;
@@ -1464,20 +1413,11 @@
     const hasServices = activeConnectedIds().length > 0;
     const d = state.discover;
     const filter = d.filter;
-    const appsMode = hasServices && (!hasKey || d.mode === "apps");
-    const actions = document.querySelector(".discover-actions");
-    if (actions) actions.classList.toggle("hidden", !hasKey || !hasServices || appsMode);
-    const ledeEl = $("discoverLede");
-    if (ledeEl) {
-      ledeEl.textContent = !hasKey
-        ? "Open each app\u2019s own Discover in a click \u2014 or add a free TMDB key for one unified shelf across your services."
-        : "Every app keeps its own Discover \u2014 or switch to one unified TMDB shelf across all your services.";
-    }
 
     // Header controls reflect state.
     const refreshBtn = $("discoverRefresh");
     if (refreshBtn) {
-      refreshBtn.disabled = !hasKey || !hasServices || appsMode || d.loading;
+      refreshBtn.disabled = !hasKey || !hasServices || d.loading;
       refreshBtn.classList.toggle("spinning", d.loading);
       refreshBtn.title = d.loading ? "Refreshing recommendations…" : "Refresh recommendations";
     }
@@ -1485,34 +1425,29 @@
       const active = chip.dataset.dtype === filter;
       chip.classList.toggle("is-active", active);
       chip.setAttribute("aria-pressed", active ? "true" : "false");
-      chip.disabled = !hasKey || !hasServices || appsMode || !d.feed;
+      chip.disabled = !hasKey || !hasServices || !d.feed;
     });
 
-    if (!hasServices) {
-      body.innerHTML = connectFirstPanelHTML();
-      return;
-    }
-    if (appsMode) {
-      body.innerHTML = discoverAppsHTML();
-      return;
-    }
     if (!hasKey) {
       body.innerHTML = setupPanelHTML();
       bindDiscoverSetup();
       return;
     }
-    const modeBar = `<div class="disc-toolbar">${discoverModeHTML()}</div>`;
+    if (!hasServices) {
+      body.innerHTML = connectFirstPanelHTML();
+      return;
+    }
     if (d.loading && !d.feed) {
-      body.innerHTML = modeBar + discoverSkeletonHTML();
+      body.innerHTML = discoverSkeletonHTML();
       return;
     }
     if (d.error && !d.feed) {
-      body.innerHTML = modeBar + discoverErrorHTML(d.error, false);
+      body.innerHTML = discoverErrorHTML(d.error, false);
       bindDiscoverError();
       return;
     }
     if (!d.feed) {
-      body.innerHTML = modeBar + discoverSkeletonHTML();
+      body.innerHTML = discoverSkeletonHTML();
       return;
     }
 
@@ -1528,7 +1463,7 @@
     d.index = index;
 
     const region = regionLabel(d.feed.region);
-    let html = modeBar;
+    let html = "";
     if (d.loading) html += `<div class="discover-loading-bar" aria-hidden="true"></div>`;
     if (d.error) html += discoverErrorHTML(d.error, true);
     if (!rows.length) {
@@ -1582,7 +1517,7 @@
         state.tmdbConnecting = false;
         applyPayload(p);
         toast("<strong>TMDB connected.</strong> Pulling popular picks for your services…", "info", 4200);
-        await loadDiscover(false);
+        await loadDiscover(true);
       } catch (err) {
         state.tmdbConnecting = false;
         if (errEl) errEl.textContent = String(err);
@@ -1613,35 +1548,6 @@
   }
 
   function handleDiscoverBodyClick(ev) {
-    const modeBtn = ev.target.closest("[data-disc-mode]");
-    if (modeBtn) {
-      const mode = modeBtn.dataset.discMode;
-      const d = state.discover;
-      if (d.mode !== mode) {
-        d.mode = mode;
-        if (mode === "tmdb" && state.payload?.config.tmdb_key && activeConnectedIds().length > 0) {
-          if (!d.loaded && !d.loading) loadDiscover(false);
-          else renderDiscover();
-        } else {
-          renderDiscover();
-        }
-      }
-      return;
-    }
-    const discOpen = ev.target.closest("[data-disc-open]");
-    if (discOpen) {
-      handleOpenService(discOpen.dataset.discOpen, { home: true });
-      return;
-    }
-    const settingsLink = ev.target.closest("[data-disc-open-settings]");
-    if (settingsLink) {
-      switchView("settings");
-      setTimeout(() => {
-        const input = $("tmdbKeyInput");
-        if (input) { input.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" }); input.focus(); input.select(); }
-      }, 140);
-      return;
-    }
     const scrollBtn = ev.target.closest("[data-scroll]");
     if (scrollBtn) {
       const scroller = $("discoverBody")?.querySelector(`.poster-scroller[data-scroller="${scrollBtn.dataset.scroll}"]`);

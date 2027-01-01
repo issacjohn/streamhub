@@ -2,7 +2,7 @@
 
 **One quiet window for every streaming subscription on your PC.**
 
-StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, Disney+, HBO Max, Apple TV+, JioHotstar, Hulu, YouTube, Crunchyroll, Paramount+, Peacock and any custom site **inside its own window**. Sign in once on each official page — StreamHub remembers the session, marks the service as connected, and brings it into Home, Continue, Discover and the sidebar automatically. Open services stay loaded as **instant tabs** at the top, **Continue** shows the real video name and official cover artwork for each one, and **Discover** opens each app's own recommendations out of the box - with an optional TMDB shelf across services. Built in **Rust** with Tauri, using the system WebView2 runtime.
+StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, Disney+, HBO Max, Apple TV+, JioHotstar, Hulu, YouTube, Crunchyroll, Paramount+, Peacock and any custom site **inside its own window**. Sign in once on each official page — StreamHub remembers the session, marks the service as connected, and brings it into Home, Continue, Discover and the sidebar automatically. Open services stay loaded as **instant tabs** at the top, **Continue** shows the real video name and official cover artwork for each one, and **Discover** adds a shelf of popular films and series for your connected services using a free TMDB key. Built in **Rust** with Tauri, using the system WebView2 runtime.
 
 [![Download the latest release](https://img.shields.io/github/v/release/issacjohn/streamhub?style=for-the-badge&label=Download%20latest&color=4f46e5)](https://github.com/issacjohn/streamhub/releases/latest)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](#install)
@@ -30,7 +30,7 @@ StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, 
 | Real names + thumbnails in Continue | Names come only from real playback (Media Session metadata, or the page title while a video is actually playing); covers come from official artwork, derived YouTube thumbnails, video posters or a title lookup in free public catalogs - never landing-page slogans or generic brand banners |
 | Connected services everywhere | Connected subscriptions power **Home**, **Continue**, **Discover**, the **sidebar** and the **Connected services** list in **Settings** |
 | Low overhead when idle | Rust backend, no Electron, no bundled Chromium; background tabs are paused, and closed tabs free their memory immediately |
-| Discover | **Your apps' Discover** works out of the box: one card per connected service opens its own official Discover page. Add your own free TMDB key (optional) to switch to one unified shelf across your services |
+| Discover | One shelf of popular films and series for your connected services via a free TMDB key - full movie *and* TV pools per service, refreshed every time you open Discover, with region selector, Movies/TV filter and detail dialog |
 | Custom services | Add any niche streamer by website address; it opens in the same in-app player and tab strip |
 | Pop-out fallback | Optional troubleshooting button opens the page in a separate Edge/Chrome app window |
 | In-app updates | Launch check (toggleable) or manual GitHub Releases check, release notes, skip version, swaps the exe in place and restarts |
@@ -41,7 +41,7 @@ StreamHub is a lightweight Windows desktop app that opens Netflix, Prime Video, 
 - **Manage your Home** — the **Manage** button next to the filter chips opens the subscription manager: remove a signed-in service from Home (it's hidden across Home, Continue, Discover and the sidebar, but stays signed in), add a hidden one back, or pick **Sign in** on a new service. The moment a login completes, the service joins Home automatically. **+ Add service** adds a custom service.
 - **Connected services** — after a successful login (detected automatically, or confirmed with **I'm signed in** in the player bar) the service is saved in `config.signed_in`.
 - **Continue** — lists only connected services, one resume card each, newest first, plus a featured card. Each card carries the video name and artwork captured from real playback, and **Resume** reopens the exact page you were last on. Landing-page slogans and generic brand banners are rejected, and older saved ones are cleaned up on startup.
-- **Discover** — defaults to **Your apps' Discover**: a card for every connected service that opens its own official Discover/browse page in an in-app tab. Add an optional free TMDB key in Settings to unlock **Across apps · TMDB** — popular rows only for the services you're connected to, region-aware, with a detail dialog and "Search on …" links. Connecting another service adds it; removing or resetting one removes it.
+- **Discover** — asks TMDB only for the services you're connected to, so every row is something you can actually watch. Each service row keeps a full pool of popular movies *and* TV, so the **Movies** and **TV** filters stay full instead of thinning out. Picks refresh from TMDB every time you open Discover. Connecting another service adds its row; removing or resetting one removes it.
 - **Settings → Connected services** — shows every connected service with a per-service **Reset sign-in** action.
 
 ### How Continue gets the video name and artwork
@@ -89,13 +89,13 @@ Real screenshots of the running Windows app (`node scripts/screenshots.mjs` rege
 
 **Download:** [**StreamHub — latest release**](https://github.com/issacjohn/streamhub/releases/latest) (installer, portable exe and zip are attached to every release).
 
-**Installer (recommended):** download **`StreamHub-Setup-0.2.7.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
+**Installer (recommended):** download **`StreamHub-Setup-0.2.8.exe`** from [Releases](https://github.com/issacjohn/streamhub/releases/latest) and run it. No admin rights needed — it installs for your user only:
 
 - App: `%LOCALAPPDATA%\Programs\StreamHub\StreamHub.exe`
 - Shortcuts: Start Menu → StreamHub, and a Desktop shortcut (optional in the wizard)
 - Uninstall: Windows Settings → Apps → StreamHub (or Start Menu → Uninstall StreamHub). Your sign-ins and settings in `%APPDATA%\StreamHub` / `%LOCALAPPDATA%\StreamHub` are kept if you reinstall later.
 
-**Portable:** prefer no installer? Download **`StreamHub_0.2.7_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
+**Portable:** prefer no installer? Download **`StreamHub_0.2.8_windows_x64.exe`** (or the zip) — it's a **single self-contained exe**. Put it in any writable folder and run it; no separate DLL needed. On first launch it unpacks Microsoft's WebView2 loader into `%LOCALAPPDATA%\StreamHub\runtime\` (about 160 KB) so it can drive the system WebView2 runtime.
 
 **First run:** pick a service on Home (or Manage → Add a subscription). Its official site opens **inside StreamHub**; sign in there. Once the login succeeds, the player bar flips to **Connected** and the service joins **Your subscriptions**, Continue, Discover and the sidebar. Press **← StreamHub** to go back — your open tabs stay parked and ready, and clicking one resumes it instantly.
 
@@ -146,14 +146,15 @@ When you open a service, StreamHub shows a 52 px player bar plus a 44 px tab str
 - Empty until at least one service is connected.
 
 ### Discover
-- **Your apps' Discover (no key needed):** one card per connected subscription (hidden services stay hidden). Clicking a card opens that service's own official Discover/browse page in the in-app player tab, where its recommendations, trending rows and search already work with your signed-in account. Custom services appear as cards too.
-- **Across apps · TMDB (optional):** add a free TMDB API key (v3 key or v4 read access token: profile → [API settings](https://www.themoviedb.org/settings/api)) to unlock one unified shelf across your connected built-in services: region selector, **All / Movies / TV** filter, 6-hour cache, refresh, detail dialog with synopsis, rating, trailer search and "Search on …" that opens the service's on-site search. The key is stored locally and sent only to `api.themoviedb.org`. This product uses the TMDB API but is not endorsed or certified by TMDB.
-- When a TMDB key is saved, chips above the grid switch between **In your apps** and **Across apps · TMDB**; without a key, Discover stays in **In your apps**. If no service is connected yet, Discover asks you to connect one first.
+- One shelf of popular movies and TV for each **connected built-in service** available in your region. Region selector, **All / Movies / TV** filter, refresh, and a detail dialog with synopsis, rating, trailer search and "Search on …" that opens the service's on-site search in the in-app player.
+- **Full rows for every filter:** each service fetches up to 20 popular movies *and* 20 popular TV shows, then interleaves them by popularity. **All** is a healthy mix and **Movies** / **TV** each show a full row instead of a handful of titles.
+- **Always fresh:** every time you open Discover (including coming back from another view) StreamHub asks TMDB for updated picks; the current rows stay visible while the new ones load. That is one provider lookup plus a movie and TV list per connected service. Results are also cached for non-forced loads.
+- Needs a free TMDB API key (v3 key or v4 read access token): profile → [API settings](https://www.themoviedb.org/settings/api). Stored locally and sent only to `api.themoviedb.org`. This product uses the TMDB API but is not endorsed or certified by TMDB. Without a key, Discover shows a short setup panel; with a key but no connected service, it asks you to connect one first.
 
 ### Settings
 - **Playback:** **When a video starts** (Windowed / Cinema / Fullscreen, default Cinema), close pop-out players when opening another, minimize for pop-outs, maximize pop-outs, pop-out engine.
 - **Connected services:** list with per-service **Reset sign-in**.
-- **Discover:** optional TMDB key (show/hide, save, remove) for the **Across apps · TMDB** shelf.
+- **Discover:** TMDB key (show/hide, save, remove).
 - **Storage & sessions:** open profile folder, reset all sign-ins.
 - **Updates:** current version, **Check automatically at launch** toggle (on by default), manual check, release notes, **Update & restart**, **Ignore this version** (remembers the ignored version; use Check for updates to install it later), **Later** (asks again next launch), skip version, update & restart.
 - **About:** disclaimer, [Buy me a coffee](https://buymeacoffee.com/issac_john), source link.
@@ -295,7 +296,7 @@ streamhub/
 - **Login detection is best-effort.** Auto-detection uses cookie names and route transitions; popup/QR/modal logins may need the one-click **I'm signed in** confirmation in the player bar. Either way the session itself persists.
 - **Names/artwork depend on Media Session and page metadata.** Video names and covers come from what the provider's page exposes to browser media controls (Netflix, Prime Video, YouTube and Apple TV+ do). When a service exposes no artwork, the title lookup fallback depends on public catalogs and exact title matches, so obscure or very new titles may show no cover until the service exposes one. Providers never expose your exact timestamp, so Resume reopens the title page and the service continues from its own saved spot.
 - **Playback depends on the provider's website** working inside WebView2. EME reports Widevine support here; if a provider blocks or changes its embedded flow, use the pop-out fallback or open in your default browser.
-- **Discover's TMDB shelf requires a free TMDB key** and only covers connected built-in services available in the selected region. **Your apps' Discover** works without a key and simply opens each connected service's official page in StreamHub. Custom services have no TMDB rows.
+- **Discover requires a free TMDB key** and only covers connected built-in services available in the selected region. Custom services have no TMDB rows. Opening Discover queries TMDB every time (one provider lookup plus a movie and TV list per connected service), so it needs a connection.
 - **Custom services** have generic login detection (login route + auth-like cookie names) plus the manual confirm button; they don't get Discover rows.
 - **GNU linker warning:** `.rsrc merge failure: multiple non-default manifests` is harmless on the GNU build; the exe embeds resources and runs.
 - Auto-update replaces the exe in place; keep StreamHub in a user-writable folder. `WebView2Loader.dll` is unpacked to `%LOCALAPPDATA%\StreamHub\runtime\` on first launch and refreshed automatically when the exe changes.

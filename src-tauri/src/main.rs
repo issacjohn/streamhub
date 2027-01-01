@@ -2941,6 +2941,7 @@ fn load_discover(st: &AppState, force: bool) -> Result<DiscoverFeed, String> {
     }
     let rows = discover::fetch(&key, &region, &signed_in)?;
     let feed = DiscoverFeed {
+        version: discover::FEED_VERSION,
         fetched_at: unix_now(),
         region,
         rows,
